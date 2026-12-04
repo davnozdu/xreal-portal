@@ -72,7 +72,18 @@ ensure_lo() {
 }
 
 ensure_devpts() {
-    [ -e /dev/pts/0 ] && return 0
+    # проверять /dev/pts/0 нельзя: файла нет, пока нет открытых сессий, и тогда
+    # каждый вызов накладывал новый devpts поверх старого (до 17 слоёв - новые
+    # сессии получают /dev/pts/N из верхнего слоя, старые ломаются)
+    if grep -qs ' /dev/pts ' /proc/mounts; then
+        # лишние слои убираем, пока не останется один
+        n=$(grep -c ' /dev/pts ' /proc/mounts)
+        while [ "$n" -gt 1 ]; do
+            umount /dev/pts 2>/dev/null || break
+            n=$(grep -c ' /dev/pts ' /proc/mounts)
+        done
+        return 0
+    fi
     mkdir -p /dev/pts 2>/dev/null
     mount -t devpts devpts /dev/pts 2>/dev/null
 }
