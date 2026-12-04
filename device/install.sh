@@ -55,5 +55,5 @@ fi
 sync
 
 sh "$OPT/lib/scan_apps.sh" >/dev/null 2>&1 || true
-say "готово. В меню появится 'Files'; статус: sh $OPT/bin/files.sh --status"
+say "готово. В меню появится 'WEB server'; статус: sh $OPT/bin/files.sh --status"
 sh "$OPT/bin/files.sh" --status || true
