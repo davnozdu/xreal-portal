@@ -19,6 +19,7 @@ CNF=$VAR/files.conf
 PIDF=$VAR/files.pid
 TPID=$VAR/files-telnet.pid
 SVC=/etc/services/webportal
+TSVC=/etc/services/telnetd
 BIN=$OPT/bin/xreal-portal
 FM_BIN=$OPT/bin/dufs
 FM_PIDF=$VAR/files-fm.pid
@@ -29,6 +30,7 @@ BOOT_OLD=$OPT/init.d/S70-webportal
 PORT=8080
 ROOT=/media_data
 TELNET=1
+TELNET_BOOT=1     # telnet живёт всегда, отдельным сервисом runit
 TPORT=2223
 FM=1
 FMPORT=8082
@@ -75,11 +77,47 @@ ensure_devpts() {
     mount -t devpts devpts /dev/pts 2>/dev/null
 }
 
+# отдельный сервис runit для telnet: живёт независимо от портала, переживает
+# выход из меню и перезагрузку (портал гасится, telnet остаётся)
+telnet_service() {
+    sv_bin=/usr/usrdata/bin/runit/sv
+    case "$1" in
+        on)
+            mkdir -p "$TSVC"
+            cat >"$TSVC/run" <<EOF
+#!/bin/sh -e
+export PATH=\$PATH:/usr/usrdata/bin/runit
+exec /usr/sbin/telnetd -b 0.0.0.0 -p $TPORT -F
+EOF
+            chmod 755 "$TSVC/run"
+            sync
+            [ -x "$sv_bin" ] && "$sv_bin" -w 5 start "$TSVC" >/dev/null 2>&1
+            ;;
+        off)
+            [ -x "$sv_bin" ] && "$sv_bin" -w 5 down "$TSVC" >/dev/null 2>&1
+            rm -rf "$TSVC"
+            for p in $(pidof telnetd 2>/dev/null); do kill "$p" 2>/dev/null; done
+            ;;
+    esac
+}
+
 start_telnet() {
     [ "$TELNET" = "1" ] || return 0
     [ -x /usr/sbin/telnetd ] || return 0
-    listening "$TPORT" && return 0
     ensure_devpts
+    if [ "$TELNET_BOOT" = "1" ]; then
+        # постоянный telnet: один раз создаём сервис, дальше им рулит runit
+        [ -d "$TSVC" ] || telnet_service on
+        listening "$TPORT" && return 0
+        [ -x /usr/usrdata/bin/runit/sv ] && /usr/usrdata/bin/runit/sv -w 5 start "$TSVC" >/dev/null 2>&1
+        i=0
+        while [ $i -lt 15 ]; do
+            listening "$TPORT" && return 0
+            sleep 0.2
+            i=$((i + 1))
+        done
+    fi
+    listening "$TPORT" && return 0
     # без -l: busybox telnetd сам вызывает /bin/login, то есть спрашивает пароль
     # root. Забыли пароль портала - заходим сюда и удаляем portal.pass
     # -b 0.0.0.0: IPv4-сокет, иначе busybox слушает только :: и порт не виден в tcp;
@@ -179,7 +217,9 @@ stop_portal() {   # $1 = page | all
     # дети fork-на-соединение могли остаться на медленной загрузке
     for p in $(pidof xreal-portal 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
     stop_fm
-    if [ -f "$TPID" ]; then
+    # telnet с TELNET_BOOT=1 живёт своим сервисом - его не трогаем,
+    # иначе при выходе из меню терялась бы отладка
+    if [ "$TELNET_BOOT" != "1" ] && [ -f "$TPID" ]; then
         kill "$(cat "$TPID" 2>/dev/null)" 2>/dev/null
         rm -f "$TPID"
     fi
@@ -226,8 +266,12 @@ EOF
             [ -x "$sv_bin" ] && "$sv_bin" -w 5 down "$SVC" >/dev/null 2>&1
             rm -rf "$SVC"
             rm -f "$BOOT_OLD"
-            for p in $(pidof telnetd 2>/dev/null) $(cat "$TPID" 2>/dev/null); do kill "$p" 2>/dev/null; done
-            rm -f "$TPID"
+            if [ "$TELNET_BOOT" = "1" ]; then
+                start_telnet      # telnet остаётся жить своим сервисом
+            else
+                for p in $(pidof telnetd 2>/dev/null) $(cat "$TPID" 2>/dev/null); do kill "$p" 2>/dev/null; done
+                rm -f "$TPID"
+            fi
             for p in $(pidof xreal-portal 2>/dev/null); do kill "$p" 2>/dev/null; done
             sleep 1
             for p in $(pidof xreal-portal 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
@@ -266,5 +310,6 @@ case "$1" in
     --status) status ;;
     --daemon) daemon_foreground ;;
     --boot) boot_mode "$2" ;;
+    --telnet) telnet_service "$2" ;;
     *) echo "usage: files.sh --start|--stop|--status|--daemon|--boot on|off"; exit 2 ;;
 esac
