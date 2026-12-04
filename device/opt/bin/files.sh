@@ -3,13 +3,14 @@
 #
 # Режимы:
 #   --start        поднять портал (лаунчер вызывает при входе на страницу WEB server)
-#   --status       три строки для экрана очков
+#   --status       строки для экрана очков
 #   --stop         погасить, если портал поднят страницей (постоянный режим не трогаем)
-#   --service      вечный цикл для init.d: держит портал и telnet поднятыми
-#   --boot on|off  включить/выключить постоянный режим (init.d/S70-webportal)
+#   --daemon       постоянный режим: портал в переднем плане под runit
+#   --boot on|off  включить/выключить постоянный режим (сервис runit)
 #
 # Настройки в /usrdata/opt/var/files.conf (все необязательные):
 #   PORT=8080  ROOT=/media_data  TELNET=1  TPORT=2223
+#   FM=1 (файловый менеджер dufs)  FMPORT=8082 (только localhost)
 
 OPT=/usrdata/opt
 VAR=$OPT/var
@@ -19,6 +20,8 @@ PIDF=$VAR/files.pid
 TPID=$VAR/files-telnet.pid
 SVC=/etc/services/webportal
 BIN=$OPT/bin/xreal-portal
+FM_BIN=$OPT/bin/dufs
+FM_PIDF=$VAR/files-fm.pid
 UI=$OPT/share/portal/index.html
 ACT=$VAR/actions.tsv
 BOOT_OLD=$OPT/init.d/S70-webportal
@@ -27,6 +30,8 @@ PORT=8080
 ROOT=/media_data
 TELNET=1
 TPORT=2223
+FM=1
+FMPORT=8082
 [ -f "$CNF" ] && . "$CNF"
 
 mkdir -p "$VAR/log" 2>/dev/null
@@ -83,6 +88,28 @@ start_telnet() {
     echo $! >"$TPID"
 }
 
+# файловый менеджер dufs: слушает только 127.0.0.1, наружу отдаётся порталом по /fm/
+start_fm() {
+    [ "$FM" = "1" ] || return 0
+    [ -x "$FM_BIN" ] || return 0
+    listening "$FMPORT" && return 0
+    ensure_lo
+    setsid "$FM_BIN" "$ROOT" -A -b 127.0.0.1 -p "$FMPORT" --path-prefix /fm \
+        --hidden "*.pid,*.log,*.pass" >>"$LOG" 2>&1 </dev/null &
+    echo $! >"$FM_PIDF"
+    i=0
+    while [ $i -lt 25 ]; do
+        listening "$FMPORT" && break
+        sleep 0.2
+        i=$((i + 1))
+    done
+}
+
+stop_fm() {
+    [ -f "$FM_PIDF" ] && { kill "$(cat "$FM_PIDF" 2>/dev/null)" 2>/dev/null; rm -f "$FM_PIDF"; }
+    for p in $(pidof dufs 2>/dev/null); do kill "$p" 2>/dev/null; done
+}
+
 start_portal() {   # $1 = page | boot
     who=${1:-page}
     if listening "$PORT"; then
@@ -96,8 +123,9 @@ start_portal() {   # $1 = page | boot
 
     # stdin/stdout/stderr обязательно в лог: run_capture читает наш stdout до EOF
     # и завис бы на детях, которые держат трубу открытой
+    start_fm
     setsid "$BIN" --port "$PORT" --root "$ROOT" --ui "$UI" --actions "$ACT" \
-        >>"$LOG" 2>&1 </dev/null &
+        --fm-port "$FMPORT" >>"$LOG" 2>&1 </dev/null &
     echo "$! $who" >"$PIDF"
 
     start_telnet
@@ -150,6 +178,7 @@ stop_portal() {   # $1 = page | all
     fi
     # дети fork-на-соединение могли остаться на медленной загрузке
     for p in $(pidof xreal-portal 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+    stop_fm
     if [ -f "$TPID" ]; then
         kill "$(cat "$TPID" 2>/dev/null)" 2>/dev/null
         rm -f "$TPID"
@@ -164,7 +193,8 @@ daemon_foreground() {
     ensure_devpts
     start_telnet
     [ -x "$BIN" ] || { echo "нет $BIN"; exit 1; }
-    exec "$BIN" --port "$PORT" --root "$ROOT" --ui "$UI" --actions "$ACT"
+    start_fm
+    exec "$BIN" --port "$PORT" --root "$ROOT" --ui "$UI" --actions "$ACT" --fm-port "$FMPORT"
 }
 
 boot_mode() {
@@ -201,6 +231,7 @@ EOF
             for p in $(pidof xreal-portal 2>/dev/null); do kill "$p" 2>/dev/null; done
             sleep 1
             for p in $(pidof xreal-portal 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+            stop_fm
             sync
             echo "постоянный режим выключен"
             ;;
@@ -217,7 +248,11 @@ status() {
     else
         echo "PORTAL  не слушает :$PORT"
     fi
-    echo "FILES   $ROOT  $(free_mb "$ROOT") МБ свободно"
+    if [ "$FM" = "1" ] && listening "$FMPORT"; then
+        echo "FILES   $ROOT  $(free_mb "$ROOT") МБ свободно"
+    else
+        echo "FILES   $ROOT  $(free_mb "$ROOT") МБ свободно (менеджер выключен)"
+    fi
     if [ "$TELNET" = "1" ] && listening "$TPORT"; then
         echo "SHELL   telnet $ip $TPORT (root)"
     else

@@ -65,6 +65,7 @@ static char g_root[PATH_MAX] = "/media_data";
 static char g_ui[PATH_MAX] = "/usrdata/opt/share/portal/index.html";
 static char g_actions[PATH_MAX] = "/usrdata/opt/var/actions.tsv";
 static int g_port = PORT_DEFAULT;
+static int g_fm_port = 8082;      /* dufs на 127.0.0.1, отдаётся как /fm/ */
 static int g_verbose = 0;
 static volatile sig_atomic_t g_stop = 0;
 
@@ -525,6 +526,7 @@ static void json_esc(const char *in, char *out, size_t cap) {
 struct req {
     char method[8];
     const char *auth;   /* значение заголовка Authorization (Basic ...) */
+    const char *cookie; /* значение заголовка Cookie (для iframe файлового менеджера) */
     char path[PATH_MAX];
     char query[2048];
     long long clen;
@@ -604,6 +606,10 @@ static void parse_headers(struct req *r) {
             r->range = p;   /* внутри hdr - живёт до конца обработки запроса */
         } else if (!strncasecmp(l, "Expect:", 7) && strstr(l, "100-continue")) {
             r->expect100 = 1;
+        } else if (!strncasecmp(l, "Cookie:", 7)) {
+            char *p = l + 7;
+            while (*p == ' ') p++;
+            r->cookie = p;
         } else if (!strncasecmp(l, "Authorization:", 14)) {
             char *p = l + 14;
             while (*p == ' ') p++;
@@ -859,6 +865,18 @@ static void api_debug(int fd, int on) {
     send_json(fd, 200, b);
 }
 
+/* Выдаёт cookie с токеном: iframe файлового менеджера не может прислать
+ * заголовок Authorization, а cookie браузер подставит сам. */
+static void api_login_cookie(int fd) {
+    if (!g_auth || !g_token[0]) {
+        sendf(fd, "HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        return;
+    }
+    sendf(fd, "HTTP/1.1 204 No Content\r\nSet-Cookie: xp=%s; Path=/; HttpOnly; SameSite=Lax\r\n"
+              "Cache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+          g_token);
+}
+
 static void api_sys(int fd) {
     char js[2048];
     size_t used = 0;
@@ -995,6 +1013,92 @@ static void serve_ui(int fd) {
 
 /* ------------------------------------------------------------ обработка */
 
+
+/* ------------------------------------------------- прокси к файловому менеджеру */
+
+/* Проверяет cookie xp=<token> - так iframe файлового менеджера авторизуется без
+ * заголовка Authorization, который браузер в iframe не подставит. */
+static int cookie_ok(const char *ck) {
+    if (!ck || !g_auth || !g_token[0]) return 0;
+    const char *p = ck;
+    while (p && *p) {
+        while (*p == ' ' || *p == ';') p++;
+        if (!strncmp(p, "xp=", 3)) {
+            const char *v = p + 3, *end = v;
+            while (*end && *end != ';' && *end != ' ') end++;
+            return (size_t)(end - v) == strlen(g_token) && !strncmp(v, g_token, (size_t)(end - v));
+        }
+        const char *semi = strchr(p, ';');
+        if (!semi) break;
+        p = semi + 1;
+    }
+    return 0;
+}
+
+static int connect_local(int port) {
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) return -1;
+    struct sockaddr_in a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET;
+    a.sin_port = htons((unsigned short)port);
+    a.sin_addr.s_addr = htonl(0x7f000001);
+    if (connect(s, (struct sockaddr *)&a, sizeof a) != 0) { close(s); return -1; }
+    return s;
+}
+
+/* Отдаёт префикс /fm в dufs на localhost. Заголовки переписываем (без Authorization,
+ * Host, Connection), тело тянем потоком, ответ отдаём как есть. */
+static void proxy_fm(int cfd, struct req *r, const char *pre, size_t prelen) {
+    int ufd = connect_local(g_fm_port);
+    if (ufd < 0) {
+        const char *b = "файловый менеджер не запущен";
+        sendf(cfd, "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\n"
+                   "Content-Length: %zu\r\nConnection: close\r\n\r\n%s", strlen(b), b);
+        return;
+    }
+    char head[8192];
+    size_t n = 0;
+    n += (size_t)snprintf(head + n, sizeof head - n, "%s %s%s%s HTTP/1.1\r\n",
+                          r->method, r->path, r->query[0] ? "?" : "", r->query);
+    char hcopy[HDR_MAX];
+    snprintf(hcopy, sizeof hcopy, "%s", r->hdr + r->hdr_off);
+    char *save = NULL;
+    for (char *l = strtok_r(hcopy, "\r\n", &save); l; l = strtok_r(NULL, "\r\n", &save)) {
+        if (!strncasecmp(l, "Host:", 5) || !strncasecmp(l, "Authorization:", 14) ||
+            !strncasecmp(l, "Cookie:", 7) || !strncasecmp(l, "Connection:", 11) ||
+            !strncasecmp(l, "Expect:", 7) || !strncasecmp(l, "Keep-Alive:", 11)) continue;
+        int k = snprintf(head + n, sizeof head - n, "%s\r\n", l);
+        if (k < 0 || (size_t)k >= sizeof head - n) break;
+        n += (size_t)k;
+    }
+    n += (size_t)snprintf(head + n, sizeof head - n,
+                          "Host: 127.0.0.1:%d\r\nConnection: close\r\n\r\n", g_fm_port);
+    if (write_all(ufd, head, n) < 0) { close(ufd); return; }
+
+    long long sent = 0;
+    char buf[65536];
+    if (prelen && r->clen > 0) {
+        size_t k = (size_t)r->clen < prelen ? (size_t)r->clen : prelen;
+        if (write_all(ufd, pre, k) < 0) { close(ufd); return; }
+        sent = (long long)k;
+    }
+    while (sent < r->clen) {
+        size_t want = sizeof buf;
+        if ((long long)want > r->clen - sent) want = (size_t)(r->clen - sent);
+        ssize_t k = read(cfd, buf, want);
+        if (k <= 0) break;
+        if (write_all(ufd, buf, (size_t)k) < 0) break;
+        sent += k;
+    }
+    for (;;) {
+        ssize_t k = read(ufd, buf, sizeof buf);
+        if (k <= 0) break;
+        if (write_all(cfd, buf, (size_t)k) < 0) break;
+    }
+    close(ufd);
+}
+
 static void handle(int fd, const char *peer) {
     auth_refresh();
     struct req r;
@@ -1016,7 +1120,8 @@ static void handle(int fd, const char *peer) {
         qparam(r.query, "t", tk, sizeof tk);
         token_ok = tk[0] && !strcmp(tk, g_token);
     }
-    if (!open_path && !token_ok && (!g_auth || !auth_check(r.auth))) {
+    int cookie = cookie_ok(r.cookie);
+    if (!open_path && !token_ok && !cookie && (!g_auth || !auth_check(r.auth))) {
         const char *body = "нужен пароль";
         /* без WWW-Authenticate: иначе браузер показывает свой модальный запрос
          * пароля и вешает fetch, а форму входа рисуем мы сами */
@@ -1029,11 +1134,13 @@ static void handle(int fd, const char *peer) {
 
     char p[PATH_MAX], to[PATH_MAX];
     if (!strcmp(r.path, "/") || !strcmp(r.path, "/index.html")) { serve_ui(fd); return; }
+    if (!strncmp(r.path, "/fm", 3)) { proxy_fm(fd, &r, pre, prelen); return; }
     if (!strcmp(r.path, "/api/ls")) { qparam(r.query, "p", p, sizeof p); if (!path_ok(p)) snprintf(p, sizeof p, "/"); api_ls(fd, p); return; }
     if (!strcmp(r.path, "/api/cat")) { qparam(r.query, "p", p, sizeof p); if (!path_ok(p)) { send_status(fd, 400, "Bad Request", NULL, "path", 4); return; } api_cat(fd, p); return; }
     if (!strcmp(r.path, "/api/setup")) { api_setup(fd, pre, prelen, r.clen); return; }
     if (!strcmp(r.path, "/api/passwd")) { api_passwd(fd, pre, prelen, r.clen); return; }
     if (!strcmp(r.path, "/api/sys")) { api_sys(fd); return; }
+    if (!strcmp(r.path, "/api/login-cookie")) { api_login_cookie(fd); return; }
     if (!strcmp(r.path, "/api/actions")) { api_actions(fd); return; }
     if (!strcmp(r.path, "/api/debug")) {
         char v[8];
@@ -1120,6 +1227,7 @@ static void usage(void) {
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--port") && i + 1 < argc) g_port = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--fm-port") && i + 1 < argc) g_fm_port = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--root") && i + 1 < argc) snprintf(g_root, sizeof g_root, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--ui") && i + 1 < argc) snprintf(g_ui, sizeof g_ui, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--actions") && i + 1 < argc) snprintf(g_actions, sizeof g_actions, "%s", argv[++i]);

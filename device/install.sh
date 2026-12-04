@@ -25,6 +25,16 @@ elif [ ! -x "$OPT/bin/xreal-portal" ]; then
     exit 1
 fi
 
+# 1b. файловый менеджер dufs (статический aarch64-musl, ~1.9 МБ)
+if [ -f "$SRC/opt/bin/dufs" ]; then
+    cp "$SRC/opt/bin/dufs" "$OPT/bin/dufs.new"
+    chmod 755 "$OPT/bin/dufs.new"
+    mv -f "$OPT/bin/dufs.new" "$OPT/bin/dufs"
+    say "dufs: $(wc -c <"$OPT/bin/dufs") bytes"
+elif [ ! -x "$OPT/bin/dufs" ]; then
+    say "dufs не найден — файлы будут в простом списке портала"
+fi
+
 # 2. скрипт-обвязка и меню
 cp "$SRC/opt/bin/files.sh" "$OPT/bin/files.sh"
 chmod 755 "$OPT/bin/files.sh"
@@ -47,6 +57,8 @@ PORT=$LAUNCHER_PORT
 ROOT=/media_data
 TELNET=1
 TPORT=2223
+FM=1
+FMPORT=8082
 EOF
     say "files.conf: создан (порт $LAUNCHER_PORT)"
 fi

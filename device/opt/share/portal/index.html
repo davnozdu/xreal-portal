@@ -5,19 +5,20 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>XREAL</title>
 <style>
-  :root { --bg:#0e1116; --panel:#161b23; --line:#232b36; --fg:#dfe6ee; --dim:#8b98a8; --acc:#4da3ff; --warn:#ff6b6b; }
+  :root { --bg:#0e1116; --panel:#161b23; --line:#232b36; --fg:#dfe6ee; --dim:#8b98a8; --acc:#4da3ff; --warn:#ff6b6b; --ok:#3ddc84; }
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
   body { margin:0; font:14px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--fg); }
   header { position:sticky; top:0; background:var(--panel); border-bottom:1px solid var(--line); padding:8px 10px; display:flex; gap:6px; align-items:center; z-index:5; }
   header b { font-size:13px; letter-spacing:.12em; color:var(--dim); margin-right:auto; }
   nav button { background:transparent; color:var(--dim); border:1px solid var(--line); border-radius:8px; padding:7px 12px; font-size:13px; }
   nav button.on { color:#fff; border-color:var(--acc); background:#12233a; }
-  main { padding:10px; max-width:900px; margin:0 auto; }
+  main { padding:10px; max-width:1000px; margin:0 auto; }
   .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
   .path { font-family:ui-monospace, Menlo, monospace; font-size:12px; color:var(--dim); word-break:break-all; }
-  button.act { background:#1b2430; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 12px; font-size:13px; }
+  button.act, a.act { background:#1b2430; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 12px; font-size:13px; cursor:pointer; }
   button.act:active { background:#243040; }
   button.prim { border-color:var(--acc); color:#cfe6ff; }
+  a.act { text-decoration:none; display:inline-block; }
   ul.list { list-style:none; margin:10px 0 0; padding:0; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
   ul.list li { display:flex; gap:8px; align-items:center; padding:10px 12px; border-bottom:1px solid var(--line); background:var(--panel); }
   ul.list li:last-child { border-bottom:0; }
@@ -33,6 +34,7 @@
   .inrow { display:flex; gap:8px; margin-top:8px; }
   input[type=text], input[type=password] { flex:1; background:#0a0d12; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:10px;
              font-family:ui-monospace, Menlo, monospace; font-size:13px; }
+  input[type=file] { background:#0a0d12; color:var(--fg); border:1px dashed var(--line); border-radius:8px; padding:10px; font-size:13px; flex:1; min-width:0; }
   textarea { width:100%; height:56vh; background:#0a0d12; color:var(--fg); border:1px solid var(--line); border-radius:10px; padding:10px;
              font-family:ui-monospace, Menlo, monospace; font-size:12px; }
   dialog { border:1px solid var(--line); background:var(--panel); color:var(--fg); border-radius:12px; padding:12px; width:min(880px, 94vw); }
@@ -44,7 +46,11 @@
   .hide { display:none !important; }
   .note { color:var(--dim); font-size:12px; margin-top:8px; }
   .err { color:var(--warn); font-size:12px; min-height:16px; margin-top:8px; }
+  .ok { color:var(--ok); }
   #gate input { width:100%; margin-top:8px; }
+  #fmframe { width:100%; height:calc(100vh - 128px); border:1px solid var(--line); border-radius:10px; background:#0b0e13; }
+  .fmbar { gap:6px; }
+  .fmbar .grow { flex:1; }
 
   @media (max-width: 620px) {
     header { padding:6px 8px; gap:4px; }
@@ -52,7 +58,7 @@
     nav { display:flex; flex:1; gap:4px; }
     nav button { flex:1 1 0; min-width:0; padding:9px 2px; font-size:12px; }
     main { padding:8px; }
-    button.act { padding:9px 10px; }
+    button.act, a.act { padding:10px 12px; }
     ul.list li { padding:9px 10px; gap:6px; }
     ul.list .nm { font-size:13px; }
     .inrow { flex-direction:column; }
@@ -61,6 +67,7 @@
     .grid { grid-template-columns:1fr; }
     dialog { width:100vw; height:100vh; max-width:none; border-radius:0; }
     textarea { height:62vh; }
+    #fmframe { height:calc(100vh - 150px); }
   }
 
 </style>
@@ -78,24 +85,34 @@
 <main>
 
 <section id="tab-files">
-  <div class="row">
-    <button class="act" id="up">↑</button>
-    <span class="path" id="cwd">/</span>
+  <div class="row fmbar">
+    <span class="path grow" id="fm-path">файловый менеджер · /media_data</span>
+    <button class="act" id="fm-reload">Обновить</button>
+    <a class="act" id="fm-new" href="/fm/" target="_blank" rel="noopener">Новая вкладка</a>
+    <button class="act" id="fm-simple">Список</button>
   </div>
-  <div class="row" style="margin-top:8px">
-    <button class="act prim" id="pick">Загрузить файл</button>
-    <button class="act" id="mk">Новая папка</button>
-    <button class="act" id="refresh">Обновить</button>
-    <input type="file" id="file" multiple class="hide">
+  <iframe id="fmframe" src="about:blank" title="Файлы"></iframe>
+
+  <div id="fmsimple" class="hide">
+    <div class="row">
+      <button class="act" id="up">↑</button>
+      <span class="path" id="cwd">/</span>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button class="act prim" id="pick">Загрузить файл</button>
+      <button class="act" id="mk">Новая папка</button>
+      <button class="act" id="refresh">Обновить</button>
+      <input type="file" id="file" multiple class="hide">
+    </div>
+    <div class="row hide" id="mkrow" style="margin-top:8px">
+      <input type="text" id="mkname" placeholder="имя папки" autocomplete="off">
+      <button class="act prim" id="mkok">Создать</button>
+      <button class="act" id="mkno">Отмена</button>
+    </div>
+    <div id="prog"><i></i></div>
+    <ul class="list" id="list"></ul>
+    <div class="note" id="fnote"></div>
   </div>
-  <div class="row hide" id="mkrow" style="margin-top:8px">
-    <input type="text" id="mkname" placeholder="имя папки" autocomplete="off">
-    <button class="act prim" id="mkok">Создать</button>
-    <button class="act" id="mkno">Отмена</button>
-  </div>
-  <div id="prog"><i></i></div>
-  <ul class="list" id="list"></ul>
-  <div class="note" id="fnote"></div>
 </section>
 
 <section id="tab-shell" class="hide">
@@ -118,6 +135,18 @@
     </div>
     <div class="note">Постоянный режим держит портал :8080 и telnet :2223 поднятыми всегда, в том числе без меню. Пароль — тот, что задан при первом входе; забыли — зайдите по telnet под root и удалите /usrdata/opt/var/portal.pass.</div>
   </div>
+
+  <div class="card" style="margin-bottom:10px">
+    <h3>куки YouTube</h3>
+    <div class="note" style="margin:0 0 8px">Выбери cookies.txt с компьютера или телефона — файл загрузится на очки в /media_data/cookies.txt и сразу импортируется.</div>
+    <div class="row">
+      <input type="file" id="ckfile" accept=".txt,text/plain">
+      <button class="act prim" id="ckgo">Загрузить и импортировать</button>
+    </div>
+    <div id="ckprog" class="hide" style="height:4px;background:#1b2430;border-radius:2px;overflow:hidden;margin-top:8px"><i style="display:block;height:100%;width:0;background:var(--acc)"></i></div>
+    <pre class="term hide" id="ckout" style="height:22vh;margin-top:8px"></pre>
+  </div>
+
   <div id="actions"></div>
   <div class="note">Действия берутся из /usrdata/opt/var/actions.tsv (имя⇥команда). Файлы настроек открываются в редакторе.</div>
   <ul class="list" id="confs" style="margin-top:12px"></ul>
@@ -163,6 +192,7 @@ let editPath = null;
 let auth = localStorage.getItem("xp_auth") || "";
 let token = "";
 let gateMode = "login";        /* login | setup | change */
+let fmLoaded = false;
 
 function fmt(n) {
   if (n < 1024) return n + " Б";
@@ -182,6 +212,14 @@ async function api(url, opt) {
   const t = await r.text();
   if (r.status === 401) { openGate("login"); throw new Error("401"); }
   try { return JSON.parse(t); } catch { return t; }
+}
+
+/* Cookie с токеном: iframe файлового менеджера не может прислать заголовок
+ * Authorization, а cookie браузер подставит сам. */
+async function setCookie() {
+  try {
+    await fetch("/api/login-cookie", {headers: auth ? {Authorization:"Basic " + auth} : {}});
+  } catch (e) {}
 }
 
 /* ---------------------------------------------------------------- пароль */
@@ -224,11 +262,55 @@ $("#gate-ok").onclick = async () => {
   token = s.token || "";
   renderSys(s);
   $("#gate").close();
+  await setCookie();
+  fmReload();
   ls(cwd);
 };
 $("#gate-cancel").onclick = () => { $("#gate").close(); };
 $("#gate-pw").addEventListener("keydown", e => { if (e.key === "Enter") $("#gate-ok").click(); });
 $("#gate-pw2").addEventListener("keydown", e => { if (e.key === "Enter") $("#gate-ok").click(); });
+
+/* -------------------------------------------------- файловый менеджер (dufs) */
+/* Оформление внутри iframe: тот же origin, поэтому можно дорисовать стиль -
+ * крупнее строки и кнопки, аккуратнее цвета. */
+function fmSkin() {
+  const f = $("#fmframe");
+  try {
+    const d = f.contentDocument;
+    if (!d || d.getElementById("xskin")) return;
+    const st = d.createElement("style");
+    st.id = "xskin";
+    st.textContent = `
+      body { background:#0e1116 !important; color:#dfe6ee !important; }
+      a { color:#8fc7ff !important; }
+      table { font-size:15px !important; }
+      th, td { padding:11px 9px !important; border-color:#232b36 !important; }
+      tr:hover td { background:#161b23 !important; }
+      button, input[type=submit] { min-height:34px; border-radius:8px !important; }
+      input[type=search], input[type=text] { background:#0a0d12 !important; color:#dfe6ee !important;
+        border:1px solid #232b36 !important; border-radius:8px !important; padding:8px !important; }
+      svg { width:20px; height:20px; }
+      @media (max-width:620px) { table { font-size:14px !important; } th, td { padding:9px 6px !important; } }
+    `;
+    d.head.appendChild(st);
+  } catch (e) {}
+}
+
+function fmReload() {
+  const f = $("#fmframe");
+  fmLoaded = true;
+  f.src = "/fm/?_=" + Date.now();
+  f.onload = fmSkin;
+}
+$("#fm-reload").onclick = fmReload;
+$("#fm-simple").onclick = () => {
+  const s = $("#fmsimple"), f = $("#fmframe");
+  const showSimple = s.classList.contains("hide");
+  s.classList.toggle("hide", !showSimple);
+  f.classList.toggle("hide", showSimple);
+  $("#fm-simple").textContent = showSimple ? "Менеджер" : "Список";
+  if (!showSimple) { fmReload(); } else { ls(cwd); }
+};
 
 /* ---------------------------------------------------------------- файлы */
 async function ls(path) {
@@ -317,30 +399,52 @@ $("#mkno").onclick = () => { $("#mkname").value = ""; $("#mkrow").classList.add(
 $("#mkname").addEventListener("keydown", e => { if (e.key === "Enter") $("#mkok").click(); });
 $("#pick").onclick = () => $("#file").click();
 
-function uploadOne(file) {
+function uploadOne(file, url, barEl) {
   return new Promise(resolve => {
     const xhr = new XMLHttpRequest();
-    xhr.open("PUT", "/api/put?p=" + enc(join(cwd, file.name)));
+    xhr.open("PUT", url);
     if (auth) xhr.setRequestHeader("Authorization", "Basic " + auth);
-    const bar = $("#prog");
-    bar.style.display = "block";
+    if (barEl) barEl.classList.remove("hide");
     xhr.upload.onprogress = ev => {
-      if (ev.lengthComputable) bar.firstElementChild.style.width = (100*ev.loaded/ev.total).toFixed(1) + "%";
+      if (ev.lengthComputable && barEl) barEl.firstElementChild.style.width = (100*ev.loaded/ev.total).toFixed(1) + "%";
     };
     xhr.onload = () => {
-      bar.style.display = "none"; bar.firstElementChild.style.width = "0";
+      if (barEl) { barEl.classList.add("hide"); barEl.firstElementChild.style.width = "0"; }
       if (xhr.status === 401) openGate("login");
-      resolve();
+      resolve(xhr.status);
     };
-    xhr.onerror = () => { bar.style.display = "none"; resolve(); };
+    xhr.onerror = () => { if (barEl) barEl.classList.add("hide"); resolve(0); };
     xhr.send(file);
   });
 }
 $("#file").onchange = async ev => {
   const files = [...ev.target.files];
-  for (const f of files) await uploadOne(f);
+  for (const f of files) await uploadOne(f, "/api/put?p=" + enc(join(cwd, f.name)), $("#prog"));
   ev.target.value = "";
   ls();
+};
+
+/* ---------------------------------------------------- куки YouTube: файл->очки */
+$("#ckgo").onclick = async () => {
+  const inp = $("#ckfile");
+  const out = $("#ckout");
+  const f = inp.files && inp.files[0];
+  out.classList.remove("hide");
+  if (!f) { out.textContent = "сначала выбери файл cookies.txt"; return; }
+  out.textContent = "загружаю " + f.name + " (" + fmt(f.size) + ")…";
+  const code = await uploadOne(f, "/api/put?p=" + enc("/cookies.txt"), $("#ckprog"));
+  if (code !== 200 && code !== 201 && code !== 204) {
+    out.textContent = "загрузка не удалась (код " + code + ")";
+    return;
+  }
+  out.textContent += "\nимпортирую…";
+  const t = await api("/api/exec", {method:"POST", body:
+    'X=/usrdata/opt/packages/youtube-local/xreal-yt; ' +
+    'if [ -x "$X" ]; then "$X" import-cookies /media_data/cookies.txt 2>&1; ' +
+    'else sh "$X" import-cookies /media_data/cookies.txt 2>&1; fi | tail -20'});
+  out.textContent = "файл загружен: /media_data/cookies.txt\n" + (typeof t === "string" ? t : JSON.stringify(t));
+  out.scrollTop = out.scrollHeight;
+  inp.value = "";
 };
 
 /* ------------------------------------------------------------- терминал */
@@ -421,7 +525,9 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   for (const t of ["files","shell","apps","stat"]) $("#tab-" + t).classList.toggle("hide", t !== b.dataset.tab);
   if (b.dataset.tab === "stat") stat();
   if (b.dataset.tab === "apps") loadActions();
-  if (b.dataset.tab === "files") ls();
+  if (b.dataset.tab === "files") {
+    if ($("#fmsimple").classList.contains("hide")) { if (!fmLoaded) fmReload(); } else ls();
+  }
 });
 
 /* ----------------------------------------------------------------- старт */
@@ -436,6 +542,8 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   const s2 = await r.json();
   token = s2.token || "";
   renderSys(s2);
+  await setCookie();
+  fmReload();
   ls("/");
 })();
 </script>
