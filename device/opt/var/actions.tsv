@@ -1,0 +1,9 @@
+# Действия на вкладке "Настройки" в портале.
+# Формат: имя<TAB>команда. Команда выполняется через /bin/sh -c под root на очках.
+# Строки с # игнорируются. Файл читается на каждый запрос - правки видны сразу.
+Обновить меню	sh /usrdata/opt/lib/scan_apps.sh
+Импорт куки YouTube	sh /usrdata/opt/packages/youtube-local/xreal-yt import-cookies /media_data/cookies.txt
+Сеть	sh /usrdata/opt/net.sh --status
+Место на диске	df -h /media_data /usrdata
+Занятые порты	awk 'NR==1 || /0A/' /proc/net/tcp
+Процессы	ps w | head -30

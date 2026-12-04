@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>XREAL</title>
+<style>
+  :root { --bg:#0e1116; --panel:#161b23; --line:#232b36; --fg:#dfe6ee; --dim:#8b98a8; --acc:#4da3ff; --warn:#ff6b6b; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin:0; font:14px/1.45 -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--fg); }
+  header { position:sticky; top:0; background:var(--panel); border-bottom:1px solid var(--line); padding:8px 10px; display:flex; gap:6px; align-items:center; z-index:5; }
+  header b { font-size:13px; letter-spacing:.12em; color:var(--dim); margin-right:auto; }
+  nav button { background:transparent; color:var(--dim); border:1px solid var(--line); border-radius:8px; padding:7px 12px; font-size:13px; }
+  nav button.on { color:#fff; border-color:var(--acc); background:#12233a; }
+  main { padding:10px; max-width:900px; margin:0 auto; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .path { font-family:ui-monospace, Menlo, monospace; font-size:12px; color:var(--dim); word-break:break-all; }
+  button.act { background:#1b2430; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px 12px; font-size:13px; }
+  button.act:active { background:#243040; }
+  button.prim { border-color:var(--acc); color:#cfe6ff; }
+  ul.list { list-style:none; margin:10px 0 0; padding:0; border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  ul.list li { display:flex; gap:8px; align-items:center; padding:10px 12px; border-bottom:1px solid var(--line); background:var(--panel); }
+  ul.list li:last-child { border-bottom:0; }
+  ul.list .nm { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  ul.list .nm.dir { color:#9fd0ff; font-weight:600; }
+  ul.list .sz { color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; }
+  ul.list .mini { background:transparent; border:0; color:var(--dim); font-size:16px; padding:4px 6px; }
+  ul.list .mini.del { color:var(--warn); }
+  #prog { height:4px; background:#1b2430; border-radius:2px; overflow:hidden; display:none; margin-top:10px; }
+  #prog i { display:block; height:100%; width:0; background:var(--acc); transition:width .15s; }
+  pre.term { background:#0a0d12; border:1px solid var(--line); border-radius:10px; padding:10px; height:46vh; overflow:auto;
+             font-family:ui-monospace, Menlo, monospace; font-size:12px; white-space:pre-wrap; word-break:break-word; margin:0; }
+  .inrow { display:flex; gap:8px; margin-top:8px; }
+  input[type=text] { flex:1; background:#0a0d12; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:10px; font-family:ui-monospace, Menlo, monospace; font-size:13px; }
+  textarea { width:100%; height:56vh; background:#0a0d12; color:var(--fg); border:1px solid var(--line); border-radius:10px; padding:10px;
+             font-family:ui-monospace, Menlo, monospace; font-size:12px; }
+  dialog { border:1px solid var(--line); background:var(--panel); color:var(--fg); border-radius:12px; padding:12px; width:min(880px, 94vw); }
+  dialog::backdrop { background:#000a; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; }
+  .card h3 { margin:0 0 4px; font-size:12px; color:var(--dim); letter-spacing:.1em; text-transform:uppercase; }
+  .card p { margin:0; font-size:18px; font-variant-numeric:tabular-nums; }
+  .hide { display:none !important; }
+  .note { color:var(--dim); font-size:12px; margin-top:8px; }
+</style>
+</head>
+<body>
+<header>
+  <b>XREAL PORTAL</b>
+  <nav>
+    <button data-tab="files" class="on">Файлы</button>
+    <button data-tab="shell">Терминал</button>
+    <button data-tab="apps">Настройки</button>
+    <button data-tab="stat">Статус</button>
+  </nav>
+</header>
+<main>
+
+<section id="tab-files">
+  <div class="row">
+    <button class="act" id="up">↑</button>
+    <span class="path" id="cwd">/</span>
+  </div>
+  <div class="row" style="margin-top:8px">
+    <button class="act prim" id="pick">Загрузить файл</button>
+    <button class="act" id="mk">Новая папка</button>
+    <button class="act" id="refresh">Обновить</button>
+    <input type="file" id="file" multiple class="hide">
+  </div>
+  <div id="prog"><i></i></div>
+  <ul class="list" id="list"></ul>
+  <div class="note" id="fnote"></div>
+</section>
+
+<section id="tab-shell" class="hide">
+  <div class="row" id="quick"></div>
+  <pre class="term" id="out">добро пожаловать. команды выполняются под root на очках.</pre>
+  <div class="inrow">
+    <input type="text" id="cmd" placeholder="команда…  (например: ls /usrdata/opt/var)" autocomplete="off">
+    <button class="act prim" id="run">Выполнить</button>
+  </div>
+</section>
+
+<section id="tab-apps" class="hide">
+  <div id="actions"></div>
+  <div class="note">Действия берутся из /usrdata/opt/var/actions.tsv (имя⇥команда). Файлы настроек открываются в редакторе.</div>
+  <ul class="list" id="confs" style="margin-top:12px"></ul>
+</section>
+
+<section id="tab-stat" class="hide">
+  <div class="grid">
+    <div class="card"><h3>память свободно</h3><p id="s-mem">–</p></div>
+    <div class="card"><h3>место на диске</h3><p id="s-disk">–</p></div>
+    <div class="card"><h3>аптайм</h3><p id="s-up">–</p></div>
+    <div class="card"><h3>порт</h3><p id="s-port">–</p></div>
+  </div>
+  <div class="note" id="s-root"></div>
+</section>
+
+</main>
+
+<dialog id="editor">
+  <div class="row" style="margin-bottom:8px">
+    <span class="path" id="ename"></span>
+    <button class="act prim" id="esave" style="margin-left:auto">Сохранить</button>
+    <button class="act" id="eclose">Закрыть</button>
+  </div>
+  <textarea id="etext" spellcheck="false"></textarea>
+</dialog>
+
+<script>
+const $ = s => document.querySelector(s);
+let cwd = "/";
+let editPath = null;
+
+function fmt(n) {
+  if (n < 1024) return n + " Б";
+  if (n < 1048576) return (n/1024).toFixed(0) + " К";
+  if (n < 1073741824) return (n/1048576).toFixed(1) + " М";
+  return (n/1073741824).toFixed(2) + " Г";
+}
+function enc(p) { return encodeURIComponent(p); }
+function join(dir, name) { return (dir === "/" ? "" : dir) + "/" + name; }
+
+async function api(url, opt) {
+  const r = await fetch(url, opt);
+  const t = await r.text();
+  try { return JSON.parse(t); } catch { return t; }
+}
+
+async function ls(path) {
+  cwd = path || cwd;
+  $("#cwd").textContent = cwd;
+  const d = await api("/api/ls?p=" + enc(cwd));
+  const ul = $("#list");
+  ul.innerHTML = "";
+  const entries = (d.entries || []).sort((a,b) => (b.d - a.d) || a.n.localeCompare(b.n));
+  for (const e of entries) {
+    const li = document.createElement("li");
+    const nm = document.createElement("span");
+    nm.className = "nm" + (e.d ? " dir" : "");
+    nm.textContent = e.n + (e.d ? "/" : "");
+    nm.onclick = () => e.d ? ls(join(cwd, e.n)) : openEditor(join(cwd, e.n));
+    li.appendChild(nm);
+
+    if (!e.d) {
+      const sz = document.createElement("span");
+      sz.className = "sz";
+      sz.textContent = fmt(e.s);
+      li.appendChild(sz);
+      if (/\.(mp4|mkv|webm|m4v)$/i.test(e.n)) {
+        const play = document.createElement("button");
+        play.className = "mini"; play.textContent = "▶";
+        play.onclick = () => window.open("/file?p=" + enc(join(cwd, e.n)), "_blank");
+        li.appendChild(play);
+      }
+      const edit = document.createElement("button");
+      edit.className = "mini"; edit.textContent = "✎";
+      edit.onclick = () => openEditor(join(cwd, e.n));
+      li.appendChild(edit);
+    }
+    const del = document.createElement("button");
+    del.className = "mini del"; del.textContent = "✕";
+    del.onclick = async () => {
+      if (!confirm("Удалить " + e.n + "?")) return;
+      await api("/api/rm?p=" + enc(join(cwd, e.n)), {method:"POST"});
+      ls();
+    };
+    li.appendChild(del);
+    ul.appendChild(li);
+  }
+  $("#fnote").textContent = entries.length ? entries.length + " объектов" : "пусто";
+}
+
+function openEditor(path) {
+  editPath = path;
+  $("#ename").textContent = path;
+  api("/api/cat?p=" + enc(path)).then(t => {
+    $("#etext").value = typeof t === "string" ? t : JSON.stringify(t, null, 1);
+    $("#editor").showModal();
+  });
+}
+
+$("#esave").onclick = async () => {
+  await api("/api/save?p=" + enc(editPath), {method:"POST", body:$("#etext").value});
+  $("#editor").close();
+  ls();
+};
+$("#eclose").onclick = () => $("#editor").close();
+$("#up").onclick = () => { const p = cwd.replace(/\/[^/]+$/, ""); ls(p || "/"); };
+$("#refresh").onclick = () => ls();
+$("#mk").onclick = async () => {
+  const n = prompt("Имя папки");
+  if (!n) return;
+  await api("/api/mkdir?p=" + enc(join(cwd, n)), {method:"POST"});
+  ls();
+};
+$("#pick").onclick = () => $("#file").click();
+
+function uploadOne(file) {
+  return new Promise(resolve => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", "/api/put?p=" + enc(join(cwd, file.name)));
+    const bar = $("#prog");
+    bar.style.display = "block";
+    xhr.upload.onprogress = ev => {
+      if (ev.lengthComputable) bar.firstElementChild.style.width = (100*ev.loaded/ev.total).toFixed(1) + "%";
+    };
+    xhr.onload = () => { bar.style.display = "none"; bar.firstElementChild.style.width = "0"; resolve(); };
+    xhr.onerror = () => { bar.style.display = "none"; alert("ошибка загрузки: " + file.name); resolve(); };
+    xhr.send(file);
+  });
+}
+$("#file").onchange = async ev => {
+  const files = [...ev.target.files];
+  for (const f of files) await uploadOne(f);
+  ev.target.value = "";
+  ls();
+};
+
+async function run() {
+  const cmd = $("#cmd").value.trim();
+  if (!cmd) return;
+  $("#cmd").value = "";
+  const out = $("#out");
+  out.textContent += "\n$ " + cmd + "\n";
+  out.scrollTop = out.scrollHeight;
+  const t = await api("/api/exec", {method:"POST", body:cmd});
+  out.textContent += (typeof t === "string" ? t : JSON.stringify(t)) + "\n";
+  out.scrollTop = out.scrollHeight;
+}
+$("#run").onclick = run;
+$("#cmd").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
+
+async function loadActions() {
+  const acts = await api("/api/actions");
+  const box = $("#actions");
+  const q = $("#quick");
+  box.innerHTML = ""; q.innerHTML = "";
+  (Array.isArray(acts) ? acts : []).forEach(a => {
+    const b = document.createElement("button");
+    b.className = "act";
+    b.textContent = a.name;
+    b.onclick = async () => {
+      document.querySelector('[data-tab=shell]').click();
+      $("#cmd").value = a.cmd;
+      run();
+    };
+    box.appendChild(b);
+    const b2 = b.cloneNode(true);
+    b2.onclick = b.onclick;
+    q.appendChild(b2);
+  });
+
+  const d = await api("/api/ls?p=" + enc("/usrdata/opt/var"));
+  const ul = $("#confs");
+  ul.innerHTML = "";
+  (d.entries || []).filter(e => !e.d && /\.(conf|tsv|json|txt)$/.test(e.n)).forEach(e => {
+    const li = document.createElement("li");
+    const nm = document.createElement("span");
+    nm.className = "nm"; nm.textContent = e.n;
+    nm.onclick = () => openEditor("/usrdata/opt/var/" + e.n);
+    li.appendChild(nm);
+    const edit = document.createElement("button");
+    edit.className = "mini"; edit.textContent = "✎";
+    edit.onclick = nm.onclick;
+    li.appendChild(edit);
+    ul.appendChild(li);
+  });
+}
+
+async function stat() {
+  const s = await api("/api/sys");
+  $("#s-mem").textContent = fmt((s.mem_avail_kb||0)*1024) + " из " + fmt((s.mem_total_kb||0)*1024);
+  $("#s-disk").textContent = fmt((s.disk_free_mb||0)*1048576) + " из " + fmt((s.disk_total_mb||0)*1048576);
+  const h = Math.floor((s.uptime||0)/3600), m = Math.floor((s.uptime||0)%3600/60);
+  $("#s-up").textContent = h + " ч " + m + " мин";
+  $("#s-port").textContent = s.port;
+  $("#s-root").textContent = "корень: " + s.root;
+}
+
+document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
+  document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
+  for (const t of ["files","shell","apps","stat"]) $("#tab-" + t).classList.toggle("hide", t !== b.dataset.tab);
+  if (b.dataset.tab === "stat") stat();
+  if (b.dataset.tab === "apps") loadActions();
+  if (b.dataset.tab === "files") ls();
+});
+
+ls("/");
+</script>
+</body>
+</html>

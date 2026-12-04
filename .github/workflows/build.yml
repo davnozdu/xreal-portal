@@ -1,0 +1,33 @@
+name: build-arm64
+
+on:
+  push:
+    branches: ['main']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+
+      - name: Build (aarch64-musl, static)
+        run: python3 build.py
+
+      - name: Verify
+        run: |
+          file build/xreal-portal
+          file build/xreal-portal | grep -q 'ARM aarch64'
+          file build/xreal-portal | grep -q 'statically linked'
+          sha256sum build/xreal-portal | tee build/SHA256SUMS
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xreal-portal-arm64
+          path: |
+            build/xreal-portal
+            build/SHA256SUMS
