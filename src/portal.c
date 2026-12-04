@@ -524,15 +524,17 @@ static void json_esc(const char *in, char *out, size_t cap) {
 /* ------------------------------------------------------------ запрос */
 
 struct req {
-    char method[8];
+    char method[16];   /* WebDAV: PROPFIND/PROPPATCH/UNLOCK - до 9 символов */
     const char *auth;   /* значение заголовка Authorization (Basic ...) */
     const char *cookie; /* значение заголовка Cookie (для iframe файлового менеджера) */
+    int is_browser;     /* браузер шлёт Sec-Fetch-* / Referer, WebDAV-клиент - нет */
     char path[PATH_MAX];
     char query[2048];
     long long clen;
     const char *range;
     int expect100;
     size_t hdr_off;      /* заголовки начинаются здесь (после строки запроса) */
+    size_t hdr_end;      /* здесь кончаются заголовки (тело не трогаем) */
     char hdr[HDR_MAX];
 };
 
@@ -570,6 +572,7 @@ static int read_request(int fd, struct req *r, char *pre, size_t *prelen) {
             if (rest) memcpy(pre, hdr + hlen, rest);
             *prelen = rest;
             hdr[hlen - 4] = 0;   /* обрезаем пустую строку и всё после */
+            r->hdr_end = hlen - 4;
             break;
         }
     }
@@ -582,7 +585,7 @@ static int read_request(int fd, struct req *r, char *pre, size_t *prelen) {
     if (linelen >= sizeof line) return -1;
     memcpy(line, hdr, linelen);
     line[linelen] = 0;
-    if (sscanf(line, "%7s %4095s", r->method, r->path) != 2) return -1;
+    if (sscanf(line, "%15s %4095s", r->method, r->path) != 2) return -1;
 
     char *qp = strchr(r->path, '?');
     if (qp) {
@@ -606,6 +609,8 @@ static void parse_headers(struct req *r) {
             r->range = p;   /* внутри hdr - живёт до конца обработки запроса */
         } else if (!strncasecmp(l, "Expect:", 7) && strstr(l, "100-continue")) {
             r->expect100 = 1;
+        } else if (!strncasecmp(l, "Sec-Fetch-", 10) || !strncasecmp(l, "Referer:", 8)) {
+            r->is_browser = 1;
         } else if (!strncasecmp(l, "Cookie:", 7)) {
             char *p = l + 7;
             while (*p == ' ') p++;
@@ -1061,14 +1066,29 @@ static void proxy_fm(int cfd, struct req *r, const char *pre, size_t prelen) {
     size_t n = 0;
     n += (size_t)snprintf(head + n, sizeof head - n, "%s %s%s%s HTTP/1.1\r\n",
                           r->method, r->path, r->query[0] ? "?" : "", r->query);
-    char hcopy[HDR_MAX];
-    snprintf(hcopy, sizeof hcopy, "%s", r->hdr + r->hdr_off);
-    char *save = NULL;
-    for (char *l = strtok_r(hcopy, "\r\n", &save); l; l = strtok_r(NULL, "\r\n", &save)) {
+    /* parse_headers уже разбил блок на строки, заменив \r на \0: идём по
+     * заголовкам вручную, иначе переносится только первый */
+    for (char *hp = r->hdr + r->hdr_off; hp < r->hdr + r->hdr_end;) {
+        char *l = hp;
+        hp += strlen(l) + 1;
+        while (hp < r->hdr + r->hdr_end && (*hp == '\n' || *hp == '\r')) hp++;
         if (!strncasecmp(l, "Host:", 5) || !strncasecmp(l, "Authorization:", 14) ||
             !strncasecmp(l, "Cookie:", 7) || !strncasecmp(l, "Connection:", 11) ||
             !strncasecmp(l, "Expect:", 7) || !strncasecmp(l, "Keep-Alive:", 11)) continue;
-        int k = snprintf(head + n, sizeof head - n, "%s\r\n", l);
+        int k;
+        /* WebDAV MOVE/COPY: dufs сверяет Destination со своим адресом, поэтому
+         * подменяем схему и хост на localhost:порт dufs, путь оставляем как есть */
+        if (!strncasecmp(l, "Destination:", 12)) {
+            char *v = l + 12;
+            while (*v == ' ') v++;
+            char *slashes = strstr(v, "://");
+            char *path = slashes ? strchr(slashes + 3, '/') : v;
+            if (!path) path = "/";
+            k = snprintf(head + n, sizeof head - n, "Destination: http://127.0.0.1:%d%s\r\n",
+                         g_fm_port, path);
+        } else {
+            k = snprintf(head + n, sizeof head - n, "%s\r\n", l);
+        }
         if (k < 0 || (size_t)k >= sizeof head - n) break;
         n += (size_t)k;
     }
@@ -1123,8 +1143,29 @@ static void handle(int fd, const char *peer) {
     int cookie = cookie_ok(r.cookie);
     if (!open_path && !token_ok && !cookie && (!g_auth || !auth_check(r.auth))) {
         const char *body = "нужен пароль";
-        /* без WWW-Authenticate: иначе браузер показывает свой модальный запрос
-         * пароля и вешает fetch, а форму входа рисуем мы сами */
+        char page[512];
+        /* WebDAV-клиенты (Finder, Solid Explorer, rclone) без заголовка
+         * WWW-Authenticate не понимают, что нужен пароль, и показывают "Отказ".
+         * Браузеру его не даём: он показал бы свой модальный запрос и повесил
+         * fetch, а форму входа рисуем мы сами. OPTIONS/PROPFIND/PUT и прочие
+         * не-GET методы шлют только WebDAV-клиенты. */
+        if (!r.is_browser) {
+            sendf(fd, "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"XREAL\"\r\n"
+                      "Content-Length: 0\r\nConnection: close\r\n\r\n");
+            return;
+        }
+        /* для менеджера файлов отдаём страницу-подсказку: в новой вкладке
+         * cookie может ещё не быть, и голый текст сбивает с толку */
+        if (!strncmp(r.path, "/fm", 3)) {
+            snprintf(page, sizeof page,
+                     "<!doctype html><meta charset=utf-8><title>XREAL</title>"
+                     "<body style='font:16px system-ui;background:#0e1116;color:#dfe6ee;padding:24px'>"
+                     "<p>Нужен пароль портала.</p><p><a style='color:#8fc7ff' href='/'>Открыть портал и войти</a></p>");
+            sendf(fd, "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/html; charset=utf-8\r\n"
+                      "Content-Length: %zu\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n%s",
+                  strlen(page), page);
+            return;
+        }
         sendf(fd, "HTTP/1.1 401 Unauthorized\r\n"
                   "Content-Type: text/plain; charset=utf-8\r\nContent-Length: %zu\r\n"
                   "Cache-Control: no-store\r\nConnection: close\r\n\r\n%s",
