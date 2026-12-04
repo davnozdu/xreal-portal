@@ -42,6 +42,24 @@
   .card p { margin:0; font-size:18px; font-variant-numeric:tabular-nums; }
   .hide { display:none !important; }
   .note { color:var(--dim); font-size:12px; margin-top:8px; }
+
+  @media (max-width: 620px) {
+    header { padding:6px 8px; gap:4px; }
+    header b { display:none; }
+    nav { display:flex; flex:1; gap:4px; }
+    nav button { flex:1 1 0; min-width:0; padding:9px 2px; font-size:12px; }
+    main { padding:8px; }
+    button.act { padding:9px 10px; }
+    ul.list li { padding:9px 10px; gap:6px; }
+    ul.list .nm { font-size:13px; }
+    .inrow { flex-direction:column; }
+    .inrow button, .inrow input { width:100%; }
+    pre.term { height:40vh; }
+    .grid { grid-template-columns:1fr; }
+    dialog { width:100vw; height:100vh; max-width:none; border-radius:0; }
+    textarea { height:62vh; }
+  }
+
 </style>
 </head>
 <body>
@@ -66,6 +84,11 @@
     <button class="act" id="mk">Новая папка</button>
     <button class="act" id="refresh">Обновить</button>
     <input type="file" id="file" multiple class="hide">
+  </div>
+  <div class="row hide" id="mkrow" style="margin-top:8px">
+    <input type="text" id="mkname" placeholder="имя папки" autocomplete="off">
+    <button class="act prim" id="mkok">Создать</button>
+    <button class="act" id="mkno">Отмена</button>
   </div>
   <div id="prog"><i></i></div>
   <ul class="list" id="list"></ul>
@@ -159,10 +182,18 @@ async function ls(path) {
       edit.onclick = () => openEditor(join(cwd, e.n));
       li.appendChild(edit);
     }
+    // удаление в два касания: confirm() на телефоне блокирует рендер и легко промахнуться
     const del = document.createElement("button");
     del.className = "mini del"; del.textContent = "✕";
+    let armed = 0;
     del.onclick = async () => {
-      if (!confirm("Удалить " + e.n + "?")) return;
+      if (!armed) {
+        armed = setTimeout(() => { armed = 0; del.textContent = "✕"; del.style.color = ""; }, 3000);
+        del.textContent = "удалить?"; del.style.color = "#ff9b9b";
+        return;
+      }
+      clearTimeout(armed); armed = 0;
+      del.textContent = "…";
       await api("/api/rm?p=" + enc(join(cwd, e.n)), {method:"POST"});
       ls();
     };
@@ -190,11 +221,20 @@ $("#eclose").onclick = () => $("#editor").close();
 $("#up").onclick = () => { const p = cwd.replace(/\/[^/]+$/, ""); ls(p || "/"); };
 $("#refresh").onclick = () => ls();
 $("#mk").onclick = async () => {
-  const n = prompt("Имя папки");
+  const row = $("#mkrow");
+  row.classList.toggle("hide");
+  if (!row.classList.contains("hide")) $("#mkname").focus();
+};
+$("#mkok").onclick = async () => {
+  const n = $("#mkname").value.trim();
   if (!n) return;
   await api("/api/mkdir?p=" + enc(join(cwd, n)), {method:"POST"});
+  $("#mkname").value = "";
+  $("#mkrow").classList.add("hide");
   ls();
 };
+$("#mkno").onclick = () => { $("#mkname").value = ""; $("#mkrow").classList.add("hide"); };
+$("#mkname").addEventListener("keydown", e => { if (e.key === "Enter") $("#mkok").click(); });
 $("#pick").onclick = () => $("#file").click();
 
 function uploadOne(file) {
