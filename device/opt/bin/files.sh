@@ -1,17 +1,15 @@
 #!/bin/sh
 # files.sh - внутренний портал очков: файловый менеджер, терминал и отладочный telnet.
 #
-# Живёт ровно столько, сколько открыта страница "Files" в меню лаунчера:
-#   лаунчер -> files.sh --start   (перед показом страницы)
-#   лаунчер -> files.sh --status  (каждые 6 с, пока страница открыта)
-#   лаунчер -> files.sh --stop    (после закрытия страницы)
-# Плюс сторож: если лаунчер умер, портал всё равно будет погашен.
+# Режимы:
+#   --start        поднять портал (лаунчер вызывает при входе на страницу WEB server)
+#   --status       три строки для экрана очков
+#   --stop         погасить, если портал поднят страницей (постоянный режим не трогаем)
+#   --service      вечный цикл для init.d: держит портал и telnet поднятыми
+#   --boot on|off  включить/выключить постоянный режим (init.d/S70-webportal)
 #
 # Настройки в /usrdata/opt/var/files.conf (все необязательные):
-#   PORT=8080          порт портала
-#   ROOT=/media_data   корень файлового менеджера (exFAT-том, виден по USB)
-#   TELNET=1           поднимать ли отладочный telnet
-#   TPORT=2223         порт telnet
+#   PORT=8080  ROOT=/media_data  TELNET=1  TPORT=2223
 
 OPT=/usrdata/opt
 VAR=$OPT/var
@@ -19,9 +17,11 @@ LOG=$VAR/log/files.log
 CNF=$VAR/files.conf
 PIDF=$VAR/files.pid
 TPID=$VAR/files-telnet.pid
+SVC=/etc/services/webportal
 BIN=$OPT/bin/xreal-portal
 UI=$OPT/share/portal/index.html
 ACT=$VAR/actions.tsv
+BOOT_OLD=$OPT/init.d/S70-webportal
 
 PORT=8080
 ROOT=/media_data
@@ -35,7 +35,12 @@ hexport() { printf '%04X' "$1"; }
 
 # busybox: нет nc/curl, состояние слушающего сокета читаем из /proc/net/tcp
 listening() {
-    awk -v p=":$(hexport "$1")" '$2 ~ p && $4 == "0A" { f = 1 } END { exit !f }' /proc/net/tcp 2>/dev/null
+    # telnetd слушает на :: (видно только в /proc/net/tcp6), портал - в tcp
+    _p=":$(hexport "$1")"
+    for f in /proc/net/tcp /proc/net/tcp6; do
+        awk -v lp="$_p" '$2 ~ lp && $4 == "0A" { f = 1 } END { exit !f }' "$f" 2>/dev/null && return 0
+    done
+    return 1
 }
 
 usb_ip() {
@@ -49,39 +54,61 @@ free_mb() {
     df -k "$1" 2>/dev/null | awk 'NR == 2 { print int($4 / 1024) }'
 }
 
-alive() { [ -f "$1" ] && kill -0 "$(cat "$1" 2>/dev/null)" 2>/dev/null; }
+# pid-файл: "<pid> <page|boot>"
+pid_of() { [ -f "$1" ] && cut -d' ' -f1 "$1" 2>/dev/null; }
+owner_of() { [ -f "$1" ] && cut -d' ' -f2 "$1" 2>/dev/null; }
 
-start() {
-    # loopback на очках после загрузки без адреса: bind("127.0.0.1") даёт EADDRNOTAVAIL
+ensure_lo() {
+    # после загрузки у lo нет адреса: bind("127.0.0.1") даёт EADDRNOTAVAIL
     /sbin/ifconfig lo 127.0.0.1 netmask 255.0.0.0 up 2>/dev/null ||
         ifconfig lo 127.0.0.1 up 2>/dev/null
+}
 
-    if alive "$PIDF"; then
-        echo "уже работает на :$PORT"
+ensure_devpts() {
+    [ -e /dev/pts/0 ] && return 0
+    mkdir -p /dev/pts 2>/dev/null
+    mount -t devpts devpts /dev/pts 2>/dev/null
+}
+
+start_telnet() {
+    [ "$TELNET" = "1" ] || return 0
+    [ -x /usr/sbin/telnetd ] || return 0
+    listening "$TPORT" && return 0
+    ensure_devpts
+    # без -l: busybox telnetd сам вызывает /bin/login, то есть спрашивает пароль
+    # root. Забыли пароль портала - заходим сюда и удаляем portal.pass
+    # -b 0.0.0.0: IPv4-сокет, иначе busybox слушает только :: и порт не виден в tcp;
+    # -F: без демонизации, иначе $! не тот pid и процесс нечем погасить
+    setsid /usr/sbin/telnetd -b 0.0.0.0 -p "$TPORT" -F >>"$LOG" 2>&1 </dev/null &
+    echo $! >"$TPID"
+}
+
+start_portal() {   # $1 = page | boot
+    who=${1:-page}
+    if listening "$PORT"; then
+        cur=$(owner_of "$PIDF")
+        [ -n "$cur" ] || echo "$(pid_of "$PIDF") boot" >"$PIDF"
+        echo "уже работает на :$PORT (${cur:-boot})"
         return 0
     fi
     rm -f "$PIDF"
+    [ -x "$BIN" ] || { echo "нет $BIN — портал не установлен"; return 1; }
 
-    if [ ! -x "$BIN" ]; then
-        echo "нет $BIN — портал не установлен"
-        return 1
-    fi
     # stdin/stdout/stderr обязательно в лог: run_capture читает наш stdout до EOF
     # и завис бы на детях, которые держат трубу открытой
     setsid "$BIN" --port "$PORT" --root "$ROOT" --ui "$UI" --actions "$ACT" \
         >>"$LOG" 2>&1 </dev/null &
-    echo $! >"$PIDF"
+    echo "$! $who" >"$PIDF"
 
-    if [ "$TELNET" = "1" ] && [ -x /usr/sbin/telnetd ] && ! listening "$TPORT"; then
-        setsid /usr/sbin/telnetd -l /bin/sh -p "$TPORT" >>"$LOG" 2>&1 </dev/null &
-        echo $! >"$TPID"
-    fi
+    start_telnet
 
-    # сторож: лаунчер закрыл меню или упал - портал гасим
-    lpid=$(cat "$VAR/menu.open" 2>/dev/null)
-    if [ -n "$lpid" ]; then
-        ( while kill -0 "$lpid" 2>/dev/null; do sleep 5; done; sh "$0" --stop ) \
-            >>"$LOG" 2>&1 </dev/null &
+    # сторож: страница закрылась или лаунчер упал - портал гасим
+    if [ "$who" = "page" ]; then
+        lpid=$(cat "$VAR/menu.open" 2>/dev/null)
+        if [ -n "$lpid" ]; then
+            ( while kill -0 "$lpid" 2>/dev/null; do sleep 5; done; sh "$0" --stop ) \
+                >>"$LOG" 2>&1 </dev/null &
+        fi
     fi
 
     i=0
@@ -99,9 +126,19 @@ start() {
     fi
 }
 
-stop() {
+stop_portal() {   # $1 = page | all
+    mode=${1:-page}
+    if [ "$mode" != "all" ] && [ -d "$SVC" ]; then
+        echo "работает как сервис — не трогаю"
+        return 0
+    fi
+    who=$(owner_of "$PIDF")
+    if [ "$mode" != "all" ] && [ "$who" = "boot" ]; then
+        echo "работает как сервис — не трогаю"
+        return 0
+    fi
     if [ -f "$PIDF" ]; then
-        p=$(cat "$PIDF" 2>/dev/null)
+        p=$(pid_of "$PIDF")
         kill "$p" 2>/dev/null
         i=0
         while kill -0 "$p" 2>/dev/null && [ $i -lt 20 ]; do
@@ -113,7 +150,6 @@ stop() {
     fi
     # дети fork-на-соединение могли остаться на медленной загрузке
     for p in $(pidof xreal-portal 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
-
     if [ -f "$TPID" ]; then
         kill "$(cat "$TPID" 2>/dev/null)" 2>/dev/null
         rm -f "$TPID"
@@ -121,25 +157,79 @@ stop() {
     echo "остановлен"
 }
 
+# постоянный режим: сервис runit (/etc/services/webportal). На этой прошивке
+# /usrdata/opt/init.d НЕ исполняется при загрузке - boot идёт через runsvdir.
+daemon_foreground() {
+    ensure_lo
+    ensure_devpts
+    start_telnet
+    [ -x "$BIN" ] || { echo "нет $BIN"; exit 1; }
+    exec "$BIN" --port "$PORT" --root "$ROOT" --ui "$UI" --actions "$ACT"
+}
+
+boot_mode() {
+    sv_bin=/usr/usrdata/bin/runit/sv
+    case "$1" in
+        on)
+            mkdir -p "$SVC"
+            cat >"$SVC/run" <<EOF
+#!/bin/sh -e
+# постоянный режим портала очков (включается кнопкой в портале)
+export PATH=\$PATH:/usr/usrdata/bin/runit
+exec /bin/sh $OPT/bin/files.sh --daemon
+EOF
+            chmod 755 "$SVC/run"
+            sync
+            ensure_lo
+            start_telnet
+            [ -x "$sv_bin" ] && "$sv_bin" -w 5 start "$SVC" >/dev/null 2>&1
+            echo "постоянный режим включён ($SVC)"
+            i=0
+            while [ $i -lt 25 ]; do
+                listening "$PORT" && break
+                sleep 0.2
+                i=$((i + 1))
+            done
+            status
+            ;;
+        off)
+            [ -x "$sv_bin" ] && "$sv_bin" -w 5 down "$SVC" >/dev/null 2>&1
+            rm -rf "$SVC"
+            rm -f "$BOOT_OLD"
+            for p in $(pidof telnetd 2>/dev/null) $(cat "$TPID" 2>/dev/null); do kill "$p" 2>/dev/null; done
+            rm -f "$TPID"
+            for p in $(pidof xreal-portal 2>/dev/null); do kill "$p" 2>/dev/null; done
+            sleep 1
+            for p in $(pidof xreal-portal 2>/dev/null); do kill -9 "$p" 2>/dev/null; done
+            sync
+            echo "постоянный режим выключен"
+            ;;
+        *) echo "usage: files.sh --boot on|off"; return 2 ;;
+    esac
+}
+
 status() {
     ip=$(usb_ip)
     [ -n "$ip" ] || ip=169.254.1.1
     if listening "$PORT"; then
-        echo "PORTAL  http://$ip:$PORT"
+        if [ -d "$SVC" ]; then who=boot; else who=$(owner_of "$PIDF"); fi
+        echo "PORTAL  http://$ip:$PORT ${who:+($who)}"
     else
         echo "PORTAL  не слушает :$PORT"
     fi
     echo "FILES   $ROOT  $(free_mb "$ROOT") МБ свободно"
     if [ "$TELNET" = "1" ] && listening "$TPORT"; then
-        echo "SHELL   telnet $ip $TPORT"
+        echo "SHELL   telnet $ip $TPORT (root)"
     else
         echo "SHELL   telnet выключен"
     fi
 }
 
 case "$1" in
-    --start) start ;;
-    --stop) stop ;;
+    --start) start_portal page ;;
+    --stop) stop_portal page ;;
     --status) status ;;
-    *) echo "usage: files.sh --start|--stop|--status"; exit 2 ;;
+    --daemon) daemon_foreground ;;
+    --boot) boot_mode "$2" ;;
+    *) echo "usage: files.sh --start|--stop|--status|--daemon|--boot on|off"; exit 2 ;;
 esac

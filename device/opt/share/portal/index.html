@@ -31,7 +31,8 @@
   pre.term { background:#0a0d12; border:1px solid var(--line); border-radius:10px; padding:10px; height:46vh; overflow:auto;
              font-family:ui-monospace, Menlo, monospace; font-size:12px; white-space:pre-wrap; word-break:break-word; margin:0; }
   .inrow { display:flex; gap:8px; margin-top:8px; }
-  input[type=text] { flex:1; background:#0a0d12; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:10px; font-family:ui-monospace, Menlo, monospace; font-size:13px; }
+  input[type=text], input[type=password] { flex:1; background:#0a0d12; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:10px;
+             font-family:ui-monospace, Menlo, monospace; font-size:13px; }
   textarea { width:100%; height:56vh; background:#0a0d12; color:var(--fg); border:1px solid var(--line); border-radius:10px; padding:10px;
              font-family:ui-monospace, Menlo, monospace; font-size:12px; }
   dialog { border:1px solid var(--line); background:var(--panel); color:var(--fg); border-radius:12px; padding:12px; width:min(880px, 94vw); }
@@ -42,6 +43,8 @@
   .card p { margin:0; font-size:18px; font-variant-numeric:tabular-nums; }
   .hide { display:none !important; }
   .note { color:var(--dim); font-size:12px; margin-top:8px; }
+  .err { color:var(--warn); font-size:12px; min-height:16px; margin-top:8px; }
+  #gate input { width:100%; margin-top:8px; }
 
   @media (max-width: 620px) {
     header { padding:6px 8px; gap:4px; }
@@ -105,6 +108,16 @@
 </section>
 
 <section id="tab-apps" class="hide">
+  <div class="card" style="margin-bottom:10px">
+    <h3>отладка: портал и telnet после загрузки</h3>
+    <p style="font-size:15px" id="dbg-state">…</p>
+    <div class="row" style="margin-top:8px">
+      <button class="act prim" id="dbg-on">Включить навсегда</button>
+      <button class="act" id="dbg-off">Выключить</button>
+      <button class="act" id="pw-change">Сменить пароль</button>
+    </div>
+    <div class="note">Постоянный режим держит портал :8080 и telnet :2223 поднятыми всегда, в том числе без меню. Пароль — тот, что задан при первом входе; забыли — зайдите по telnet под root и удалите /usrdata/opt/var/portal.pass.</div>
+  </div>
   <div id="actions"></div>
   <div class="note">Действия берутся из /usrdata/opt/var/actions.tsv (имя⇥команда). Файлы настроек открываются в редакторе.</div>
   <ul class="list" id="confs" style="margin-top:12px"></ul>
@@ -131,10 +144,25 @@
   <textarea id="etext" spellcheck="false"></textarea>
 </dialog>
 
+<dialog id="gate">
+  <h3 style="margin:0 0 8px" id="gate-title">Пароль</h3>
+  <div class="note" id="gate-hint" style="margin:0"></div>
+  <input type="password" id="gate-pw" placeholder="пароль" autocomplete="current-password">
+  <input type="password" id="gate-pw2" class="hide" placeholder="ещё раз" autocomplete="new-password">
+  <div class="err" id="gate-err"></div>
+  <div class="row" style="margin-top:10px">
+    <button class="act prim" id="gate-ok">Войти</button>
+    <button class="act hide" id="gate-cancel">Отмена</button>
+  </div>
+</dialog>
+
 <script>
 const $ = s => document.querySelector(s);
 let cwd = "/";
 let editPath = null;
+let auth = localStorage.getItem("xp_auth") || "";
+let token = "";
+let gateMode = "login";        /* login | setup | change */
 
 function fmt(n) {
   if (n < 1024) return n + " Б";
@@ -144,13 +172,65 @@ function fmt(n) {
 }
 function enc(p) { return encodeURIComponent(p); }
 function join(dir, name) { return (dir === "/" ? "" : dir) + "/" + name; }
+function cred(pw) { return btoa("xreal:" + pw); }
 
 async function api(url, opt) {
+  opt = opt || {};
+  opt.headers = Object.assign({}, opt.headers || {});
+  if (auth) opt.headers["Authorization"] = "Basic " + auth;
   const r = await fetch(url, opt);
   const t = await r.text();
+  if (r.status === 401) { openGate("login"); throw new Error("401"); }
   try { return JSON.parse(t); } catch { return t; }
 }
 
+/* ---------------------------------------------------------------- пароль */
+function openGate(mode, hint) {
+  gateMode = mode;
+  $("#gate-err").textContent = "";
+  $("#gate-pw").value = ""; $("#gate-pw2").value = "";
+  $("#gate-pw2").classList.toggle("hide", mode === "login");
+  $("#gate-cancel").classList.toggle("hide", mode !== "change");
+  $("#gate-title").textContent =
+    mode === "setup" ? "Первый вход: задайте пароль" :
+    mode === "change" ? "Смена пароля" : "Пароль портала";
+  $("#gate-hint").textContent = hint || (mode === "setup"
+    ? "Пароль сохранится на очках. Забыли — заходите по telnet под root."
+    : "Тот пароль, что вы задали при первом входе.");
+  $("#gate-ok").textContent = mode === "login" ? "Войти" : "Сохранить";
+  if (!$("#gate").open) $("#gate").showModal();
+  setTimeout(() => $("#gate-pw").focus(), 60);
+}
+
+$("#gate-ok").onclick = async () => {
+  const pw = $("#gate-pw").value;
+  const pw2 = $("#gate-pw2").value;
+  $("#gate-err").textContent = "";
+  if (pw.length < 4) { $("#gate-err").textContent = "минимум 4 символа"; return; }
+  if (gateMode !== "login" && pw !== pw2) { $("#gate-err").textContent = "пароли не совпали"; return; }
+  if (gateMode === "setup") {
+    const r = await fetch("/api/setup", {method:"POST", body:pw});
+    if (!r.ok) { $("#gate-err").textContent = "не удалось сохранить"; return; }
+  }
+  const candidate = cred(pw);
+  const r = await fetch("/api/sys", {headers:{Authorization:"Basic " + candidate}});
+  if (!r.ok) { $("#gate-err").textContent = "неверный пароль"; return; }
+  if (gateMode === "change") {
+    await fetch("/api/passwd", {method:"POST", body:pw, headers:{Authorization:"Basic " + candidate}});
+  }
+  auth = candidate;
+  localStorage.setItem("xp_auth", auth);
+  const s = await r.json();
+  token = s.token || "";
+  renderSys(s);
+  $("#gate").close();
+  ls(cwd);
+};
+$("#gate-cancel").onclick = () => { $("#gate").close(); };
+$("#gate-pw").addEventListener("keydown", e => { if (e.key === "Enter") $("#gate-ok").click(); });
+$("#gate-pw2").addEventListener("keydown", e => { if (e.key === "Enter") $("#gate-ok").click(); });
+
+/* ---------------------------------------------------------------- файлы */
 async function ls(path) {
   cwd = path || cwd;
   $("#cwd").textContent = cwd;
@@ -174,7 +254,7 @@ async function ls(path) {
       if (/\.(mp4|mkv|webm|m4v)$/i.test(e.n)) {
         const play = document.createElement("button");
         play.className = "mini"; play.textContent = "▶";
-        play.onclick = () => window.open("/file?p=" + enc(join(cwd, e.n)), "_blank");
+        play.onclick = () => window.open("/file?p=" + enc(join(cwd, e.n)) + (token ? "&t=" + token : ""), "_blank");
         li.appendChild(play);
       }
       const edit = document.createElement("button");
@@ -241,13 +321,18 @@ function uploadOne(file) {
   return new Promise(resolve => {
     const xhr = new XMLHttpRequest();
     xhr.open("PUT", "/api/put?p=" + enc(join(cwd, file.name)));
+    if (auth) xhr.setRequestHeader("Authorization", "Basic " + auth);
     const bar = $("#prog");
     bar.style.display = "block";
     xhr.upload.onprogress = ev => {
       if (ev.lengthComputable) bar.firstElementChild.style.width = (100*ev.loaded/ev.total).toFixed(1) + "%";
     };
-    xhr.onload = () => { bar.style.display = "none"; bar.firstElementChild.style.width = "0"; resolve(); };
-    xhr.onerror = () => { bar.style.display = "none"; alert("ошибка загрузки: " + file.name); resolve(); };
+    xhr.onload = () => {
+      bar.style.display = "none"; bar.firstElementChild.style.width = "0";
+      if (xhr.status === 401) openGate("login");
+      resolve();
+    };
+    xhr.onerror = () => { bar.style.display = "none"; resolve(); };
     xhr.send(file);
   });
 }
@@ -258,6 +343,7 @@ $("#file").onchange = async ev => {
   ls();
 };
 
+/* ------------------------------------------------------------- терминал */
 async function run() {
   const cmd = $("#cmd").value.trim();
   if (!cmd) return;
@@ -272,6 +358,7 @@ async function run() {
 $("#run").onclick = run;
 $("#cmd").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
 
+/* ------------------------------------------------------------ настройки */
 async function loadActions() {
   const acts = await api("/api/actions");
   const box = $("#actions");
@@ -309,8 +396,8 @@ async function loadActions() {
   });
 }
 
-async function stat() {
-  const s = await api("/api/sys");
+function renderSys(s) {
+  $("#dbg-state").textContent = s.debug ? "включена постоянно" : "только пока открыта страница WEB server";
   $("#s-mem").textContent = fmt((s.mem_avail_kb||0)*1024) + " из " + fmt((s.mem_total_kb||0)*1024);
   $("#s-disk").textContent = fmt((s.disk_free_mb||0)*1048576) + " из " + fmt((s.disk_total_mb||0)*1048576);
   const h = Math.floor((s.uptime||0)/3600), m = Math.floor((s.uptime||0)%3600/60);
@@ -318,6 +405,16 @@ async function stat() {
   $("#s-port").textContent = s.port;
   $("#s-root").textContent = "корень: " + s.root;
 }
+
+async function stat() {
+  const s = await api("/api/sys");
+  token = s.token || token;
+  renderSys(s);
+}
+
+$("#dbg-on").onclick = async () => { await api("/api/debug?on=1"); setTimeout(stat, 2500); };
+$("#dbg-off").onclick = async () => { await api("/api/debug?on=0"); setTimeout(stat, 2500); };
+$("#pw-change").onclick = () => openGate("change");
 
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
@@ -327,7 +424,20 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   if (b.dataset.tab === "files") ls();
 });
 
-ls("/");
+/* ----------------------------------------------------------------- старт */
+(async () => {
+  const r0 = await fetch("/api/sys");
+  if (r0.status === 401) { openGate("login"); return; }   /* пароль уже задан */
+  const s = await r0.json();
+  if (s.setup) { openGate("setup"); return; }
+  if (!auth) { openGate("login"); return; }
+  const r = await fetch("/api/sys", {headers:{Authorization:"Basic " + auth}});
+  if (!r.ok) { localStorage.removeItem("xp_auth"); auth = ""; openGate("login"); return; }
+  const s2 = await r.json();
+  token = s2.token || "";
+  renderSys(s2);
+  ls("/");
+})();
 </script>
 </body>
 </html>

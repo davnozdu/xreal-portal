@@ -84,6 +84,338 @@ static void logf_(const char *fmt, ...) {
 
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
+
+/* ---------------------------------------------------- MD5 / md5-crypt ($1$)
+ * Пароль портала совпадает с root: хеш читаем из /etc/passwd (на этих очках
+ * shadow нет, root там в формате $1$=MD5-crypt). Своя реализация вместо
+ * libcrypt: бинарник статический musl, а crypt() на устройстве -
+ * отдельная libcrypt.so, которую в статику не прицепить. */
+
+typedef struct { uint32_t h[4]; uint64_t len; unsigned char buf[64]; size_t n; } md5_t;
+
+static const uint32_t md5_k[64] = {
+    0xd76aa478,0xe8c7b756,0x242070db,0xc1bdceee,0xf57c0faf,0x4787c62a,0xa8304613,0xfd469501,
+    0x698098d8,0x8b44f7af,0xffff5bb1,0x895cd7be,0x6b901122,0xfd987193,0xa679438e,0x49b40821,
+    0xf61e2562,0xc040b340,0x265e5a51,0xe9b6c7aa,0xd62f105d,0x02441453,0xd8a1e681,0xe7d3fbc8,
+    0x21e1cde6,0xc33707d6,0xf4d50d87,0x455a14ed,0xa9e3e905,0xfcefa3f8,0x676f02d9,0x8d2a4c8a,
+    0xfffa3942,0x8771f681,0x6d9d6122,0xfde5380c,0xa4beea44,0x4bdecfa9,0xf6bb4b60,0xbebfbc70,
+    0x289b7ec6,0xeaa127fa,0xd4ef3085,0x04881d05,0xd9d4d039,0xe6db99e5,0x1fa27cf8,0xc4ac5665,
+    0xf4292244,0x432aff97,0xab9423a7,0xfc93a039,0x655b59c3,0x8f0ccc92,0xffeff47d,0x85845dd1,
+    0x6fa87e4f,0xfe2ce6e0,0xa3014314,0x4e0811a1,0xf7537e82,0xbd3af235,0x2ad7d2bb,0xeb86d391
+};
+static const int md5_r[64] = {
+    7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,
+    5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,
+    4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,
+    6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21
+};
+
+static uint32_t rol32(uint32_t v, int n) { return (v << n) | (v >> (32 - n)); }
+
+static void md5_block(md5_t *c, const unsigned char *p) {
+    uint32_t m[16];
+    for (int i = 0; i < 16; i++)
+        m[i] = (uint32_t)p[i*4] | ((uint32_t)p[i*4+1] << 8) | ((uint32_t)p[i*4+2] << 16) | ((uint32_t)p[i*4+3] << 24);
+    uint32_t a = c->h[0], b = c->h[1], cc = c->h[2], d = c->h[3];
+    for (int i = 0; i < 64; i++) {
+        uint32_t f; int g;
+        if (i < 16) { f = (b & cc) | (~b & d); g = i; }
+        else if (i < 32) { f = (d & b) | (~d & cc); g = (5*i + 1) & 15; }
+        else if (i < 48) { f = b ^ cc ^ d; g = (3*i + 5) & 15; }
+        else { f = cc ^ (b | ~d); g = (7*i) & 15; }
+        uint32_t tmp = d;
+        d = cc;
+        cc = b;
+        b = b + rol32(a + f + md5_k[i] + m[g], md5_r[i]);
+        a = tmp;
+    }
+    c->h[0] += a; c->h[1] += b; c->h[2] += cc; c->h[3] += d;
+}
+
+static void md5_init(md5_t *c) {
+    c->h[0] = 0x67452301; c->h[1] = 0xefcdab89; c->h[2] = 0x98badcfe; c->h[3] = 0x10325476;
+    c->len = 0; c->n = 0;
+}
+
+static void md5_update(md5_t *c, const void *data, size_t len) {
+    const unsigned char *p = data;
+    c->len += len;
+    while (len) {
+        size_t take = 64 - c->n;
+        if (take > len) take = len;
+        memcpy(c->buf + c->n, p, take);
+        c->n += take; p += take; len -= take;
+        if (c->n == 64) { md5_block(c, c->buf); c->n = 0; }
+    }
+}
+
+static void md5_final(md5_t *c, unsigned char out[16]) {
+    uint64_t bits = c->len * 8;
+    unsigned char pad[72];
+    size_t pn = 0;
+    pad[pn++] = 0x80;
+    size_t rem = (c->n + 1) % 64;
+    size_t zero = (rem <= 56) ? (56 - rem) : (120 - rem);
+    memset(pad + pn, 0, zero); pn += zero;
+    for (int i = 0; i < 8; i++) pad[pn++] = (unsigned char)((bits >> (8*i)) & 0xff);
+    md5_update(c, pad, pn);
+    for (int i = 0; i < 4; i++) {
+        out[i*4]   = (unsigned char)(c->h[i] & 0xff);
+        out[i*4+1] = (unsigned char)((c->h[i] >> 8) & 0xff);
+        out[i*4+2] = (unsigned char)((c->h[i] >> 16) & 0xff);
+        out[i*4+3] = (unsigned char)((c->h[i] >> 24) & 0xff);
+    }
+}
+
+static const char b64_crypt[] = "./0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+static void to64(char *out, uint32_t v, int n) {
+    while (n--) { *out++ = b64_crypt[v & 0x3f]; v >>= 6; }
+}
+
+/* md5-crypt: hash вида $1$<salt>$<22 символа> (как в /etc/passwd этих очков) */
+static void md5crypt(const char *pass, const char *salt8, char out[35]) {
+    char salt[9];
+    size_t sl = strlen(salt8) > 8 ? 8 : strlen(salt8);
+    memcpy(salt, salt8, sl); salt[sl] = 0;
+
+    md5_t ctx, alt;
+    md5_init(&ctx);
+    md5_update(&ctx, pass, strlen(pass));
+    md5_update(&ctx, "$1$", 3);
+    md5_update(&ctx, salt, sl);
+
+    md5_init(&alt);
+    md5_update(&alt, pass, strlen(pass));
+    md5_update(&alt, salt, sl);
+    md5_update(&alt, pass, strlen(pass));
+    unsigned char ad[16];
+    md5_final(&alt, ad);
+
+    /* столько байт MD5(pw,salt,pw), сколько байт в пароле (кусками по 16) */
+    size_t plen = strlen(pass);
+    for (size_t pl = plen; pl > 0; pl = (pl > 16 ? pl - 16 : 0))
+        md5_update(&ctx, ad, pl > 16 ? 16 : pl);
+
+    /* "then something really weird": по нулевому байту на каждый установленный бит длины,
+     * иначе первый байт пароля (так в оригинале crypt-md5.c, final к этому месту обнулён) */
+    unsigned char zero[16];
+    memset(zero, 0, sizeof zero);
+    for (size_t i = plen; i; i >>= 1)
+        md5_update(&ctx, (i & 1) ? (const void *)zero : (const void *)pass, 1);
+    unsigned char cur[16];
+    md5_final(&ctx, cur);
+
+    for (int i = 0; i < 1000; i++) {
+        md5_t c2;
+        md5_init(&c2);
+        if (i & 1) md5_update(&c2, pass, strlen(pass)); else md5_update(&c2, cur, 16);
+        if (i % 3) md5_update(&c2, salt, sl);
+        if (i % 7) md5_update(&c2, pass, strlen(pass));
+        if (i & 1) md5_update(&c2, cur, 16); else md5_update(&c2, pass, strlen(pass));
+        md5_final(&c2, cur);
+    }
+
+    uint32_t l;
+    char *o = out;
+    l = ((uint32_t)cur[0] << 16) | ((uint32_t)cur[6] << 8) | cur[12]; to64(o, l, 4); o += 4;
+    l = ((uint32_t)cur[1] << 16) | ((uint32_t)cur[7] << 8) | cur[13]; to64(o, l, 4); o += 4;
+    l = ((uint32_t)cur[2] << 16) | ((uint32_t)cur[8] << 8) | cur[14]; to64(o, l, 4); o += 4;
+    l = ((uint32_t)cur[3] << 16) | ((uint32_t)cur[9] << 8) | cur[15]; to64(o, l, 4); o += 4;
+    l = ((uint32_t)cur[4] << 16) | ((uint32_t)cur[10] << 8) | cur[5]; to64(o, l, 4); o += 4;
+    l = (uint32_t)cur[11]; to64(o, l, 2); o += 2;
+    *o = 0;
+}
+
+
+static int write_all(int fd, const void *buf, size_t len);
+static void send_json(int fd, int code, const char *json);
+
+/* --------------------------------------------------------- пароль портала
+ * Пароль задаётся при первом входе и лежит на очках в /usrdata/opt/var/portal.pass
+ * в виде md5-crypt ($1$salt$hash) — plaintext на диск не пишется. Забыли?
+ * Заходим по telnet (root + его пароль) и удаляем файл: следующий вход снова
+ * попросит задать пароль. */
+
+static char g_pwfile[PATH_MAX] = "/usrdata/opt/var/portal.pass";
+static char g_hash[256] = "";       /* $1$salt$hash или пусто */
+static int  g_auth = 0;             /* 1 = пароль задан и спрашивается */
+static char g_ok_auth[512] = "";    /* кэш последнего верного заголовка */
+static char g_token[64] = "";       /* bearer для /file (видео в новой вкладке) */
+static time_t g_pw_mtime = 0;
+
+static int b64val(int c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static size_t b64_decode(const char *in, char *out, size_t cap) {
+    uint32_t acc = 0;
+    int bits = 0;
+    size_t o = 0;
+    for (; *in && *in != '='; in++) {
+        int v = b64val((unsigned char)*in);
+        if (v < 0) continue;
+        acc = (acc << 6) | (uint32_t)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (o + 1 < cap) out[o++] = (char)((acc >> bits) & 0xff);
+        }
+    }
+    out[o] = 0;
+    return o;
+}
+
+static void token_from_hash(void) {
+    g_token[0] = 0;
+    if (!g_hash[0]) return;
+    unsigned char d[16];
+    md5_t c;
+    md5_init(&c);
+    md5_update(&c, g_hash, strlen(g_hash));
+    md5_final(&c, d);
+    for (int i = 0; i < 12; i++) snprintf(g_token + i * 2, 3, "%02x", d[i]);
+}
+
+static void auth_load(void) {
+    g_auth = 0;
+    g_hash[0] = 0;
+    FILE *f = fopen(g_pwfile, "r");
+    if (f) {
+        char line[300] = {0};
+        if (fgets(line, sizeof line, f)) {
+            char *nl = strpbrk(line, "\r\n");
+            if (nl) *nl = 0;
+            snprintf(g_hash, sizeof g_hash, "%s", line);
+        }
+        fclose(f);
+    }
+    if (strncmp(g_hash, "$1$", 3) != 0) g_hash[0] = 0;
+    g_auth = g_hash[0] ? 1 : 0;
+    struct stat st;
+    g_pw_mtime = (stat(g_pwfile, &st) == 0) ? st.st_mtime : 0;
+    token_from_hash();
+    logf_("auth: %s (%s)", g_auth ? "пароль задан" : "первый вход: пароль не задан", g_pwfile);
+}
+
+static void auth_refresh(void) {
+    struct stat st;
+    time_t mt = (stat(g_pwfile, &st) == 0) ? st.st_mtime : 0;
+    if (mt != g_pw_mtime) auth_load();
+}
+
+static int passwd_save(const char *pw) {
+    char salt[9];
+    static const char al[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    int fd = open("/dev/urandom", O_RDONLY);
+    unsigned char raw[8];
+    if (fd >= 0) {
+        ssize_t got = read(fd, raw, sizeof raw);
+        close(fd);
+        if (got != (ssize_t)sizeof raw) memset(raw, 0x5a, sizeof raw);
+    } else {
+        memset(raw, 0x33, sizeof raw);
+    }
+    for (int i = 0; i < 8; i++) salt[i] = al[raw[i] % (sizeof al - 1)];
+    salt[8] = 0;
+
+    char calc[35];
+    md5crypt(pw, salt, calc);
+    char hash[64];
+    snprintf(hash, sizeof hash, "$1$%s$%s", salt, calc);
+
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof tmp, "%s.tmp", g_pwfile);
+    int out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (out < 0) return -1;
+    char line[80];
+    int n = snprintf(line, sizeof line, "%s\n", hash);
+    int ok = write_all(out, line, (size_t)n) == 0;
+    fsync(out);
+    close(out);
+    if (!ok || rename(tmp, g_pwfile) != 0) { unlink(tmp); return -1; }
+    snprintf(g_hash, sizeof g_hash, "%s", hash);
+    g_auth = 1;
+    g_ok_auth[0] = 0;
+    token_from_hash();
+    return 0;
+}
+
+static int passwd_check(const char *pass) {
+    if (strncmp(g_hash, "$1$", 3) != 0) return 0;
+    const char *salt = g_hash + 3;
+    const char *dollar = strchr(salt, '$');
+    if (!dollar) return 0;
+    char salt8[9];
+    size_t sl = (size_t)(dollar - salt);
+    if (sl > 8) sl = 8;
+    memcpy(salt8, salt, sl);
+    salt8[sl] = 0;
+    char calc[35];
+    md5crypt(pass, salt8, calc);
+    return strcmp(calc, dollar + 1) == 0;
+}
+
+static int auth_check(const char *header) {
+    if (!g_auth) return 1;
+    if (!header || strncmp(header, "Basic ", 6)) return 0;
+    if (g_ok_auth[0] && !strcmp(header, g_ok_auth)) return 1;
+    char dec[256];
+    if (b64_decode(header + 6, dec, sizeof dec) == 0) return 0;
+    char *colon = strchr(dec, ':');
+    if (!colon) return 0;
+    *colon = 0;
+    if (strcmp(dec, "xreal")) return 0;       /* имя пользователя фиксированное */
+    if (!passwd_check(colon + 1)) return 0;
+    snprintf(g_ok_auth, sizeof g_ok_auth, "%s", header);
+    return 1;
+}
+
+/* первый вход: принимаем новый пароль, пока он не задан */
+static void api_setup(int fd, const char *pre, size_t prelen, long long clen) {
+    if (g_auth) { send_json(fd, 403, "{\"ok\":0,\"error\":\"already set\"}"); return; }
+    char pw[128];
+    size_t n = 0;
+    if (prelen) { n = prelen < sizeof pw - 1 ? prelen : sizeof pw - 1; memcpy(pw, pre, n); }
+    long long got = (long long)n;
+    while (got < clen && n + 1 < sizeof pw) {
+        ssize_t r = read(fd, pw + n, (size_t)(clen - got));
+        if (r <= 0) break;
+        n += (size_t)r;
+        got += r;
+    }
+    pw[n] = 0;
+    while (n && (pw[n - 1] == '\n' || pw[n - 1] == '\r')) pw[--n] = 0;
+    if (n < 4) { send_json(fd, 400, "{\"ok\":0,\"error\":\"too short\"}"); return; }
+    if (passwd_save(pw) != 0) { send_json(fd, 500, "{\"ok\":0,\"error\":\"write\"}"); return; }
+    logf_("auth: пароль задан при первом входе");
+    send_json(fd, 200, "{\"ok\":1}");
+}
+
+/* смена пароля: только при уже пройденной аутентификации */
+static void api_passwd(int fd, const char *pre, size_t prelen, long long clen) {
+    char pw[128];
+    size_t n = 0;
+    if (prelen) { n = prelen < sizeof pw - 1 ? prelen : sizeof pw - 1; memcpy(pw, pre, n); }
+    long long got = (long long)n;
+    while (got < clen && n + 1 < sizeof pw) {
+        ssize_t r = read(fd, pw + n, (size_t)(clen - got));
+        if (r <= 0) break;
+        n += (size_t)r;
+        got += r;
+    }
+    pw[n] = 0;
+    while (n && (pw[n - 1] == '\n' || pw[n - 1] == '\r')) pw[--n] = 0;
+    if (n < 4) { send_json(fd, 400, "{\"ok\":0,\"error\":\"too short\"}"); return; }
+    if (passwd_save(pw) != 0) { send_json(fd, 500, "{\"ok\":0,\"error\":\"write\"}"); return; }
+    send_json(fd, 200, "{\"ok\":1}");
+}
+
 /* ------------------------------------------------------------ мелочи */
 
 static void url_decode(const char *in, size_t n, char *out, size_t cap) {
@@ -192,6 +524,7 @@ static void json_esc(const char *in, char *out, size_t cap) {
 
 struct req {
     char method[8];
+    const char *auth;   /* значение заголовка Authorization (Basic ...) */
     char path[PATH_MAX];
     char query[2048];
     long long clen;
@@ -271,6 +604,10 @@ static void parse_headers(struct req *r) {
             r->range = p;   /* внутри hdr - живёт до конца обработки запроса */
         } else if (!strncasecmp(l, "Expect:", 7) && strstr(l, "100-continue")) {
             r->expect100 = 1;
+        } else if (!strncasecmp(l, "Authorization:", 14)) {
+            char *p = l + 14;
+            while (*p == ' ') p++;
+            r->auth = p;
         }
     }
 }
@@ -480,6 +817,48 @@ static void api_mv(int fd, const char *rel, const char *to) {
     send_json(fd, rc == 0 ? 200 : 500, rc == 0 ? "{\"ok\":1}" : "{\"ok\":0}");
 }
 
+
+/* занят ли порт (для статуса: портал и telnet живут в одном файле состояния) */
+static int port_listening(int port) {
+    FILE *f = fopen("/proc/net/tcp", "r");
+    if (!f) return 0;
+    char line[512], want[16];
+    snprintf(want, sizeof want, ":%04X", port);
+    int found = 0;
+    while (fgets(line, sizeof line, f)) {
+        char local[64], rem[64], st[8];
+        int sl, tx, rx, tr, tm, retr, uid, to, inode;
+        if (sscanf(line, " %d: %63s %63s %7s %x:%x %x:%x %x %d %d %d",
+                   &sl, local, rem, st, &tx, &rx, &tr, &tm, &retr, &uid, &to, &inode) < 4) continue;
+        if (strstr(local, want) && !strcmp(st, "0A")) { found = 1; break; }
+    }
+    fclose(f);
+    return found;
+}
+
+static void spawn_detached(const char *cmd) {
+    pid_t pid = fork();
+    if (pid == 0) {
+        setpgid(0, 0);
+        int nul = open("/dev/null", O_RDWR);
+        if (nul >= 0) { dup2(nul, STDIN_FILENO); dup2(nul, STDOUT_FILENO); dup2(nul, STDERR_FILENO); }
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        _exit(127);
+    }
+    if (pid > 0) { int st; waitpid(pid, &st, 0); }
+}
+
+/* кнопка "включить отладку навсегда": пишет/убирает init.d-скрипт на очках */
+static void api_debug(int fd, int on) {
+    if (on < 0) { send_json(fd, 400, "{\"ok\":0}"); return; }
+    char cmd[256];
+    snprintf(cmd, sizeof cmd, "sleep 1; sh /usrdata/opt/bin/files.sh --boot %s", on ? "on" : "off");
+    spawn_detached(cmd);
+    char b[64];
+    snprintf(b, sizeof b, "{\"ok\":1,\"debug\":%d}", on);
+    send_json(fd, 200, b);
+}
+
 static void api_sys(int fd) {
     char js[2048];
     size_t used = 0;
@@ -516,7 +895,12 @@ static void api_sys(int fd) {
                              free_mb, total_mb);
     char esc[PATH_MAX * 2];
     json_esc(g_root, esc, sizeof esc);
-    used += (size_t)snprintf(js + used, sizeof js - used, "\"root\":\"%s\",\"port\":%d}", esc, g_port);
+    used += (size_t)snprintf(js + used, sizeof js - used, "\"root\":\"%s\",\"port\":%d,", esc, g_port);
+    used += (size_t)snprintf(js + used, sizeof js - used,
+                             "\"auth\":%d,\"setup\":%d,\"token\":\"%s\",\"debug\":%d,\"telnet\":%d}",
+                             g_auth, g_auth ? 0 : 1, g_token,
+                             access("/etc/services/webportal", F_OK) == 0,
+                             port_listening(2223));
     send_json(fd, 200, js);
 }
 
@@ -612,6 +996,7 @@ static void serve_ui(int fd) {
 /* ------------------------------------------------------------ обработка */
 
 static void handle(int fd, const char *peer) {
+    auth_refresh();
     struct req r;
     char pre[HDR_MAX];
     size_t prelen = 0;
@@ -622,13 +1007,42 @@ static void handle(int fd, const char *peer) {
     if (g_verbose) logf_("%s %s %s (%lld)", peer, r.method, r.path, r.clen);
     if (r.expect100) write_all(fd, "HTTP/1.1 100 Continue\r\n\r\n", 25);
 
+    /* сама страница отдаётся всегда: иначе браузер не покажет форму входа */
+    int open_path = (!strcmp(r.path, "/") || !strcmp(r.path, "/index.html"));
+    if (!g_auth && (!strcmp(r.path, "/api/sys") || !strcmp(r.path, "/api/setup"))) open_path = 1;
+    int token_ok = 0;
+    if (g_auth && g_token[0]) {
+        char tk[64];
+        qparam(r.query, "t", tk, sizeof tk);
+        token_ok = tk[0] && !strcmp(tk, g_token);
+    }
+    if (!open_path && !token_ok && (!g_auth || !auth_check(r.auth))) {
+        const char *body = "нужен пароль";
+        /* без WWW-Authenticate: иначе браузер показывает свой модальный запрос
+         * пароля и вешает fetch, а форму входа рисуем мы сами */
+        sendf(fd, "HTTP/1.1 401 Unauthorized\r\n"
+                  "Content-Type: text/plain; charset=utf-8\r\nContent-Length: %zu\r\n"
+                  "Cache-Control: no-store\r\nConnection: close\r\n\r\n%s",
+              strlen(body), body);
+        return;
+    }
+
     char p[PATH_MAX], to[PATH_MAX];
     if (!strcmp(r.path, "/") || !strcmp(r.path, "/index.html")) { serve_ui(fd); return; }
     if (!strcmp(r.path, "/api/ls")) { qparam(r.query, "p", p, sizeof p); if (!path_ok(p)) snprintf(p, sizeof p, "/"); api_ls(fd, p); return; }
     if (!strcmp(r.path, "/api/cat")) { qparam(r.query, "p", p, sizeof p); if (!path_ok(p)) { send_status(fd, 400, "Bad Request", NULL, "path", 4); return; } api_cat(fd, p); return; }
+    if (!strcmp(r.path, "/api/setup")) { api_setup(fd, pre, prelen, r.clen); return; }
+    if (!strcmp(r.path, "/api/passwd")) { api_passwd(fd, pre, prelen, r.clen); return; }
     if (!strcmp(r.path, "/api/sys")) { api_sys(fd); return; }
     if (!strcmp(r.path, "/api/actions")) { api_actions(fd); return; }
-    if (!strcmp(r.path, "/file")) { qparam(r.query, "p", p, sizeof p); if (!path_ok(p)) { send_status(fd, 400, "Bad Request", NULL, "path", 4); return; } serve_file(fd, p, r.range); return; }
+    if (!strcmp(r.path, "/api/debug")) {
+        char v[8];
+        qparam(r.query, "on", v, sizeof v);
+        api_debug(fd, v[0] == '1' ? 1 : (v[0] == '0' ? 0 : -1));
+        return;
+    }
+    if (!strcmp(r.path, "/file")) {
+        qparam(r.query, "p", p, sizeof p); if (!path_ok(p)) { send_status(fd, 400, "Bad Request", NULL, "path", 4); return; } serve_file(fd, p, r.range); return; }
     if (!strcmp(r.path, "/api/put")) {
         qparam(r.query, "p", p, sizeof p);
         if (!path_ok(p)) { send_status(fd, 400, "Bad Request", NULL, "path", 4); return; }
@@ -710,9 +1124,26 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--ui") && i + 1 < argc) snprintf(g_ui, sizeof g_ui, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--actions") && i + 1 < argc) snprintf(g_actions, sizeof g_actions, "%s", argv[++i]);
         else if (!strcmp(argv[i], "--verbose")) g_verbose = 1;
+        else if (!strcmp(argv[i], "--pwfile") && i + 1 < argc) snprintf(g_pwfile, sizeof g_pwfile, "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--verify") && i + 1 < argc) {
+            const char *pass = argv[++i];
+            auth_load();
+            if (!g_auth) { printf("NO_PASS\n"); return 3; }
+            int ok = passwd_check(pass);
+            printf("%s\n", ok ? "OK" : "DENY");
+            return ok ? 0 : 1;
+        }
+        else if (!strcmp(argv[i], "--setpass") && i + 1 < argc) {
+            auth_load();
+            if (passwd_save(argv[++i]) != 0) { fprintf(stderr, "cannot write %s\n", g_pwfile); return 1; }
+            printf("OK\n");
+            return 0;
+        }
         else if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) { usage(); return 0; }
         else { usage(); return 2; }
     }
+
+    auth_load();
 
     struct sigaction sa = {.sa_handler = on_signal};
     sigaction(SIGINT, &sa, NULL);
