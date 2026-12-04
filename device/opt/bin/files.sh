@@ -39,13 +39,10 @@ listening() {
 }
 
 usb_ip() {
-    ifconfig -a 2>/dev/null | awk '
-        /inet addr:/ {
-            for (i = 1; i <= NF; i++) if ($i ~ /^inet addr:/) {
-                split($i, a, ":"); ip = a[2];
-                if (ip != "127.0.0.1" && ip != "0.0.0.0") { print ip; exit }
-            }
-        }' | head -1
+    # busybox 1.25 печатает "inet addr:169.254.1.1", новые сборки - "inet 169.254.1.1"
+    ifconfig -a 2>/dev/null |
+        sed -n -e 's/.*inet addr:\([0-9.]*\).*/\1/p' -e 's/^ *inet \([0-9.]*\).*/\1/p' |
+        grep -v '^127\.' | head -1
 }
 
 free_mb() {
