@@ -45,6 +45,19 @@
   .card p { margin:0; font-size:18px; font-variant-numeric:tabular-nums; }
   .hide { display:none !important; }
   .note { color:var(--dim); font-size:12px; margin-top:8px; }
+  .cf { display:grid; grid-template-columns:minmax(150px,38%) 1fr; gap:8px 12px; align-items:center; margin-top:8px; }
+  .cf label { font-size:14px; }
+  .cf small { display:block; color:var(--dim); font-size:11px; }
+  .cf select, .cf input[type=number], .cf input[type=text] { background:#0a0d12; color:var(--fg); border:1px solid var(--line); border-radius:8px; padding:8px; font-size:14px; width:100%; box-sizing:border-box; }
+  .cf input[type=range] { width:100%; }
+  .cf .rv { font-variant-numeric:tabular-nums; color:var(--dim); font-size:12px; }
+  .cf .chk { width:22px; height:22px; }
+  table.pk { width:100%; border-collapse:collapse; font-size:13px; margin-top:8px; }
+  table.pk td, table.pk th { border-bottom:1px solid var(--line); padding:7px 4px; text-align:left; vertical-align:top; }
+  table.pk th { color:var(--dim); font-weight:normal; font-size:11px; text-transform:uppercase; letter-spacing:.08em; }
+  .st-ok { color:var(--ok); } .st-update { color:#ffd166; } .st-missing, .st-unknown { color:var(--dim); }
+  .bar { position:sticky; bottom:0; background:var(--bg); padding:8px 0; }
+  @media (max-width:640px) { .cf { grid-template-columns:1fr; } table.pk .dsc { display:none; } }
   .err { color:var(--warn); font-size:12px; min-height:16px; margin-top:8px; }
   .ok { color:var(--ok); }
   #gate input { width:100%; margin-top:8px; }
@@ -78,7 +91,9 @@
   <nav>
     <button data-tab="files" class="on">Файлы</button>
     <button data-tab="shell">Терминал</button>
-    <button data-tab="apps">Настройки</button>
+    <button data-tab="glasses">Очки</button>
+    <button data-tab="upd">Обновления</button>
+    <button data-tab="apps">Сервис</button>
     <button data-tab="stat">Статус</button>
   </nav>
 </header>
@@ -122,6 +137,32 @@
     <input type="text" id="cmd" placeholder="команда…  (например: ls /usrdata/opt/var)" autocomplete="off">
     <button class="act prim" id="run">Выполнить</button>
   </div>
+</section>
+
+<section id="tab-glasses" class="hide">
+  <div class="note" style="margin:0 0 8px">Настройки очков с компьютера или телефона. Сохраняются сразу на очки; большинство вступает в силу после перезагрузки (кнопка внизу). Неизвестные строки и комментарии в файлах не трогаются.</div>
+  <div id="cfbox"></div>
+  <div class="row bar">
+    <button class="act prim" id="cf-save">Сохранить всё</button>
+    <button class="act" id="cf-reload">Перечитать</button>
+    <button class="act" id="cf-reboot">Перезагрузить очки</button>
+    <span class="note" id="cf-msg" style="margin:0"></span>
+  </div>
+</section>
+
+<section id="tab-upd" class="hide">
+  <div class="card" style="margin-bottom:10px">
+    <h3>пакеты на очках</h3>
+    <p style="font-size:14px" id="up-state">…</p>
+    <div class="row" style="margin-top:8px">
+      <button class="act prim" id="up-check">Проверить обновление пакетов</button>
+      <button class="act" id="up-all">Обновить всё</button>
+      <button class="act hide" id="up-reboot">Перезагрузить очки</button>
+    </div>
+    <div class="note">Очки сами берут релизы с GitHub (нужен интернет на очках: телефон с раздачей по USB или ПК с общим доступом). Без интернета обновляйте с компьютера установщиком xreal-installer.</div>
+  </div>
+  <table class="pk"><thead><tr><th>пакет</th><th>стоит</th><th>последний</th><th></th></tr></thead><tbody id="up-list"></tbody></table>
+  <pre class="term hide" id="up-log" style="height:30vh;margin-top:10px"></pre>
 </section>
 
 <section id="tab-apps" class="hide">
@@ -462,7 +503,218 @@ async function run() {
 $("#run").onclick = run;
 $("#cmd").addEventListener("keydown", e => { if (e.key === "Enter") run(); });
 
-/* ------------------------------------------------------------ настройки */
+
+/* ------------------------------------------------------------ настройки очков */
+/* Схема полей: f - файл (/api/conf?f=), k - ключ, t - тип, d - значение по умолчанию. */
+const B = [[1,"вкл"],[0,"выкл"]];
+const CONF = [
+ {f:"glasses", title:"Экран, линзы, звук", keys:[
+  {k:"brightness", t:"range", min:0, max:500, step:10, d:290, l:"Яркость OLED", h:"0…500 (как в меню Settings)"},
+  {k:"dimming", t:"select", d:253, l:"Затемнение линз", o:[[1,"прозрачные"],[45,"20%"],[88,"среднее"],[145,"60%"],[200,"80%"],[253,"максимум"]]},
+  {k:"volume", t:"range", min:0, max:1000, step:50, d:800, l:"Громкость", h:"0…1000"},
+  {k:"auto_brightness", t:"select", d:1, o:B, l:"Авто-яркость и линзы по свету", h:"камера как датчик освещённости"}]},
+ {f:"launcher", title:"Лаунчер и DP", keys:[
+  {k:"pilot_autostart", t:"select", d:1, l:"Pilot при загрузке", o:[[1,"штатно (Pilot работает)"],[0,"без Pilot: свой DP-хост (нужны таблицы GDC этих очков)"]]},
+  {k:"dp_at_boot", t:"select", d:0, o:B, l:"Сразу в DP при загрузке"},
+  {k:"follow_mode", t:"select", d:1, l:"3DoF (экран и голова)", o:[[0,"выкл"],[1,"следует за головой"],[2,"якорь (экран на месте)"]]},
+  {k:"follow_tau", t:"number", min:0.3, max:3, step:0.1, d:1.2, l:"Плавность следования, с"},
+  {k:"dp_distance_cm", t:"range", min:200, max:1000, step:10, d:400, l:"Дистанция экрана, см"},
+  {k:"dp_profile", t:"select", d:0, l:"Профиль дисплея", o:[[0,"выкл"],[1,"работа"],[2,"чтение"],[3,"E-Ink"],[4,"кино"],[5,"игры"]]},
+  {k:"dp_hdr", t:"select", d:0, o:B, l:"HDR Boost (динамический)"},
+  {k:"color_tone", t:"select", d:0, l:"Цветовой тон", o:[[0,"заводской"],[1,"холодный 8000K"],[2,"очень холодный 10000K"]]},
+  {k:"dp_keys_zoom", t:"select", d:1, o:B, l:"Лупа кнопками +/− в DP"},
+  {k:"clicks_menu", t:"number", min:2, max:8, step:1, d:4, l:"Нажатий центра для меню"},
+  {k:"clicks_airmouse", t:"number", min:2, max:9, step:1, d:5, l:"Нажатий центра для AirMouse"},
+  {k:"settle_ms", t:"number", min:300, max:2000, step:50, d:900, l:"Пауза конца серии нажатий, мс"},
+  {k:"window_percent", t:"range", min:30, max:100, step:5, d:50, l:"Размер окна меню, %"},
+  {k:"pause_pilot", t:"select", d:1, o:B, l:"Выгружать Pilot, пока открыто меню"}]},
+ {f:"cpufreq", title:"Процессор", keys:[
+  {k:"dp_max", t:"select", d:504000, l:"Потолок частоты в DP", h:"504 МГц хватает для DP 2D; выше — горячее и выше расход", o:[[504000,"504 МГц"],[792000,"792 МГц"],[1272000,"1272 МГц"],[1584000,"1584 МГц"]]}]},
+ {f:"dictation", title:"Голосовой ввод", keys:[
+  {k:"mode", t:"select", d:"hold", l:"Кнопка диктовки", o:[["hold","рация: держать и говорить"],["toggle","нажал — говоришь, нажал — готово"]]},
+  {k:"lang", t:"select", d:"ru", l:"Язык", o:[["ru","русский"],["en","английский"],["uk","украинский"],["auto","авто (в 3 раза медленнее)"]]},
+  {k:"warm", t:"select", d:1, o:B, l:"Микрофон наготове, пока открыта клавиатура"},
+  {k:"keep", t:"select", d:0, o:B, l:"Держать модель в памяти (+55 МБ)"},
+  {k:"layout", t:"select", d:"ru-pc", l:"Раскладка ввода на компьютер", o:[["ru-pc","Русская – ПК"],["ru-mac","Русская (Mac)"],["en","английская"]]}]},
+ {f:"airmouse", title:"AirMouse (мышь головой)", keys:[
+  {k:"speed", t:"range", min:10, max:200, step:5, d:60, l:"Скорость"},
+  {k:"accel", t:"select", d:1, l:"Ускорение", o:[[0,"нет"],[1,"до 2×"],[2,"до 3×"],[3,"до 4×"]]},
+  {k:"idle_exit", t:"number", min:0, max:3600, step:10, d:0, l:"Выход без движения, с (0 — нет)"},
+  {k:"invert_x", t:"select", d:1, l:"Ось X", o:[[1,"как есть"],[0,"наоборот"]]},
+  {k:"invert_y", t:"select", d:1, l:"Ось Y", o:[[1,"как есть"],[0,"наоборот"]]}]},
+ {f:"portal", title:"Экранная клавиатура", keys:[
+  {k:"KBD_AIRMOUSE", t:"select", d:1, o:B, l:"Курсор головой в клавиатуре"}]},
+ {f:"youtube", title:"YouTube Cloud (сервис на NAS)", keys:[
+  {k:"LOCAL", t:"text", d:"", l:"Адрес дома", h:"http://192.168.x.x:27200"},
+  {k:"INTERNET", t:"text", d:"", l:"Адрес из интернета", h:"необязательно"}]},
+ {f:"torsher", title:"Torsher (xreal-bridge)", keys:[
+  {k:"LOCAL", t:"text", d:"", l:"Адрес дома", h:"http://192.168.x.x:27300/torsher"},
+  {k:"INTERNET", t:"text", d:"", l:"Адрес из интернета"}]},
+ {f:"files", title:"WEB-портал и telnet", keys:[
+  {k:"PORT", t:"number", min:1, max:65535, step:1, d:8080, l:"Порт портала"},
+  {k:"TELNET", t:"select", d:1, o:B, l:"Telnet"},
+  {k:"TPORT", t:"number", min:1, max:65535, step:1, d:2223, l:"Порт telnet"},
+  {k:"FM", t:"select", d:1, o:B, l:"Файловый менеджер dufs"}]},
+ {f:"nfs", title:"Сетевой диск для Files (NFS/SMB)", raw:true},
+ {f:"iptv", title:"IPTV", raw:true},
+];
+const cfText = {};
+
+function cfGet(text, k) {
+  const m = text.match(new RegExp("^[ \\t]*" + k + "=([^#\\n]*)", "m"));
+  return m ? m[1].trim() : null;
+}
+function cfSet(text, k, v) {
+  const re = new RegExp("^([ \\t]*" + k + "=)([^#\\n]*?)([ \\t]*(#.*)?)$", "m");
+  if (re.test(text)) return text.replace(re, (all, a, b, c) => a + v + (c || ""));
+  return (text && !text.endsWith("\n") ? text + "\n" : text) + k + "=" + v + "\n";
+}
+function cfField(sec, f) {
+  const id = "cf-" + sec.f + "-" + f.k;
+  const lab = document.createElement("label");
+  lab.htmlFor = id; lab.textContent = f.l;
+  if (f.h) { const sm = document.createElement("small"); sm.textContent = f.h; lab.appendChild(sm); }
+  let cur = cfGet(cfText[sec.f] || "", f.k);
+  if (cur === null || cur === "") cur = String(f.d);
+  let el;
+  if (f.t === "select") {
+    el = document.createElement("select");
+    let found = false;
+    f.o.forEach(([v, n]) => { const o = document.createElement("option"); o.value = v; o.textContent = n; if (String(v) === cur) { o.selected = true; found = true; } el.appendChild(o); });
+    if (!found) { const o = document.createElement("option"); o.value = cur; o.textContent = cur + " (своё)"; o.selected = true; el.appendChild(o); }
+  } else if (f.t === "range") {
+    el = document.createElement("div");
+    const r = document.createElement("input"); r.type = "range"; r.min = f.min; r.max = f.max; r.step = f.step; r.value = cur; r.id = id;
+    const v = document.createElement("span"); v.className = "rv"; v.textContent = cur;
+    r.oninput = () => v.textContent = r.value;
+    el.appendChild(r); el.appendChild(v);
+    el.dataset.input = id;
+  } else {
+    el = document.createElement("input");
+    el.type = f.t === "number" ? "number" : "text";
+    if (f.t === "number") { el.min = f.min; el.max = f.max; el.step = f.step; }
+    el.value = cur; if (f.h && f.t === "text") el.placeholder = f.h;
+  }
+  if (!el.dataset.input) el.id = id;
+  return [lab, el];
+}
+async function cfLoad() {
+  const box = $("#cfbox"); box.innerHTML = ""; $("#cf-msg").textContent = "";
+  for (const sec of CONF) {
+    try { const t = await api("/api/conf?f=" + sec.f); cfText[sec.f] = typeof t === "string" ? t : ""; }
+    catch (e) { if (e.message === "401") return; cfText[sec.f] = ""; }
+    const card = document.createElement("div"); card.className = "card"; card.style.marginBottom = "10px";
+    const h = document.createElement("h3"); h.textContent = sec.title; card.appendChild(h);
+    if (sec.raw) {
+      const ta = document.createElement("textarea"); ta.id = "cf-raw-" + sec.f; ta.value = cfText[sec.f];
+      ta.style.cssText = "width:100%;min-height:22vh;box-sizing:border-box;background:#0a0d12;color:var(--fg);border:1px solid var(--line);border-radius:8px;padding:8px;font:12px ui-monospace,monospace";
+      ta.spellcheck = false; card.appendChild(ta);
+    } else {
+      const g = document.createElement("div"); g.className = "cf";
+      sec.keys.forEach(f => cfField(sec, f).forEach(x => g.appendChild(x)));
+      card.appendChild(g);
+    }
+    box.appendChild(card);
+  }
+}
+async function cfSave() {
+  const msg = $("#cf-msg"); msg.textContent = "сохраняю…";
+  let n = 0, bad = 0;
+  for (const sec of CONF) {
+    let text = cfText[sec.f] || "";
+    if (sec.raw) {
+      const v = $("#cf-raw-" + sec.f).value;
+      if (v === text) continue;
+      text = v;
+    } else {
+      let changed = false;
+      for (const f of sec.keys) {
+        const el = $("#cf-" + sec.f + "-" + f.k);
+        if (!el) continue;
+        const v = String(el.value).trim();
+        const old = cfGet(text, f.k);
+        if (old === null && v === String(f.d)) continue;   /* не дописывать значения по умолчанию */
+        if (old !== v) { text = cfSet(text, f.k, v); changed = true; }
+      }
+      if (!changed) continue;
+    }
+    const r = await api("/api/conf?f=" + sec.f, {method:"POST", body:text});
+    if (r && r.ok) { cfText[sec.f] = text; n++; } else bad++;
+  }
+  msg.textContent = bad ? "ошибка записи (" + bad + ")" : n ? "сохранено файлов: " + n + ". Перезагрузите очки, чтобы применить." : "изменений нет";
+}
+async function reboot() {
+  if (!confirm("Перезагрузить очки? Портал отключится примерно на минуту.")) return;
+  await api("/api/exec", {method:"POST", body:"rm -f /usrdata/.xpkg/reboot-required; sync; if [ -x /usrdata/opt/xreboot.sh ]; then (setsid /usrdata/opt/xreboot.sh >/dev/null 2>&1 &); else (sleep 1; busybox reboot -f) >/dev/null 2>&1 & fi; echo ok"});
+}
+$("#cf-save").onclick = cfSave;
+$("#cf-reload").onclick = cfLoad;
+$("#cf-reboot").onclick = reboot;
+
+/* ------------------------------------------------------------- обновления */
+const XPKG = "/usrdata/opt/bin/xreal-pkg";
+const ST = {ok:"актуален", update:"есть обновление", missing:"не установлен", unknown:"не проверялся"};
+let upTimer = null;
+async function upStatus() {
+  const t = await api("/api/exec", {method:"POST", body:"[ -x " + XPKG + " ] && " + XPKG + " status --tsv || echo NOXPKG"});
+  const s = typeof t === "string" ? t : "";
+  const list = $("#up-list"); list.innerHTML = "";
+  if (s.startsWith("NOXPKG")) {
+    $("#up-state").textContent = "Менеджер пакетов не установлен. Поставьте программы установщиком xreal-installer с компьютера — дальше обновлять можно отсюда.";
+    return;
+  }
+  let checked = "-", reboot = false, upd = 0;
+  s.split("\n").forEach(line => {
+    if (!line) return;
+    const c = line.split("\t");
+    if (c[0] === "#checked") { checked = c[1]; return; }
+    if (c[0] === "#reboot") { reboot = true; return; }
+    if (c[0].startsWith("#")) return;
+    const [id, name, iv, lv, st, def, desc] = c;
+    if (st === "update") upd++;
+    const tr = document.createElement("tr");
+    const td1 = document.createElement("td");
+    td1.innerHTML = "<b></b><br><small class='dsc'></small>";
+    td1.querySelector("b").textContent = name || id;
+    td1.querySelector("small").textContent = desc || "";
+    const td2 = document.createElement("td"); td2.textContent = iv;
+    const td3 = document.createElement("td"); td3.textContent = lv;
+    const td4 = document.createElement("td");
+    const sp = document.createElement("div"); sp.className = "st-" + st; sp.textContent = ST[st] || st; td4.appendChild(sp);
+    if (st === "update" || st === "missing") {
+      const b = document.createElement("button"); b.className = "mini act"; b.textContent = st === "update" ? "Обновить" : "Установить";
+      b.onclick = () => upRun((st === "update" ? "update " : "install ") + id);
+      td4.appendChild(b);
+    }
+    [td1, td2, td3, td4].forEach(x => tr.appendChild(x));
+    list.appendChild(tr);
+  });
+  $("#up-state").textContent = "Последняя проверка: " + (checked === "-" ? "ещё не было" : checked) + (upd ? " · обновлений: " + upd : "");
+  $("#up-reboot").classList.toggle("hide", !reboot);
+  if (reboot) $("#up-state").textContent += " · нужна перезагрузка очков";
+}
+async function upRun(args) {
+  if (upTimer) return;
+  const log = $("#up-log"); log.classList.remove("hide"); log.textContent = "$ xreal-pkg " + args + "\n";
+  ["#up-check", "#up-all"].forEach(x => $(x).disabled = true);
+  await api("/api/exec", {method:"POST", body: XPKG + " " + args + " --bg"});
+  upTimer = setInterval(async () => {
+    const t = await api("/api/exec", {method:"POST", body:"cat /usrdata/opt/var/log/xpkg.log.run 2>/dev/null"});
+    const s = typeof t === "string" ? t : "";
+    log.textContent = "$ xreal-pkg " + args + "\n" + s; log.scrollTop = log.scrollHeight;
+    if (/^EXIT \d+/m.test(s)) {
+      clearInterval(upTimer); upTimer = null;
+      ["#up-check", "#up-all"].forEach(x => $(x).disabled = false);
+      if (!/^EXIT 0/m.test(s)) log.textContent += "\nНе получилось. Есть ли интернет на очках? Можно обновить с компьютера установщиком.";
+      upStatus();
+    }
+  }, 1500);
+}
+$("#up-check").onclick = () => upRun("check");
+$("#up-all").onclick = () => upRun("update all");
+$("#up-reboot").onclick = reboot;
+
+/* ------------------------------------------------------------ сервис */
 async function loadActions() {
   const acts = await api("/api/actions");
   const box = $("#actions");
@@ -522,7 +774,9 @@ $("#pw-change").onclick = () => openGate("change");
 
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => {
   document.querySelectorAll("nav button").forEach(x => x.classList.toggle("on", x === b));
-  for (const t of ["files","shell","apps","stat"]) $("#tab-" + t).classList.toggle("hide", t !== b.dataset.tab);
+  for (const t of ["files","shell","glasses","upd","apps","stat"]) $("#tab-" + t).classList.toggle("hide", t !== b.dataset.tab);
+  if (b.dataset.tab === "glasses") cfLoad();
+  if (b.dataset.tab === "upd") upStatus();
   if (b.dataset.tab === "stat") stat();
   if (b.dataset.tab === "apps") loadActions();
   if (b.dataset.tab === "files") {

@@ -1,9 +1,15 @@
 name: build-arm64
 
+# Every push: build + check. Tag v*: GitHub release with xreal-portal.tar.gz for
+# github.com/davnozdu/xreal-installer (package "portal") + SHA256SUMS.txt.
 on:
   push:
     branches: ['main']
+    tags: ['v*']
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -23,11 +29,42 @@ jobs:
           file build/xreal-portal
           file build/xreal-portal | grep -q 'ARM aarch64'
           file build/xreal-portal | grep -q 'statically linked'
-          sha256sum build/xreal-portal | tee build/SHA256SUMS
+          cmp web/index.html device/opt/share/portal/index.html
+          sh -n device/opt/bin/files.sh
+
+      - name: Host smoke test (/api/conf whitelist)
+        run: |
+          python3 build.py --host
+          ./build/xreal-portal-host --pwfile /tmp/pp --setpass test
+          ./build/xreal-portal-host --port 18080 --root "$PWD" --ui web/index.html --pwfile /tmp/pp & P=$!
+          sleep 1
+          curl -fsS -o /dev/null http://127.0.0.1:18080/
+          test "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18080/api/conf?f=glasses')" = 401
+          test "$(curl -s -u xreal:test -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18080/api/conf?f=glasses')" = 200
+          test "$(curl -s -u xreal:test -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18080/api/conf?f=../../etc/passwd')" = 404
+          kill $P
+
+      - name: Package
+        run: |
+          mkdir -p dist
+          V=${GITHUB_REF_NAME}; case "$GITHUB_REF" in refs/tags/*) ;; *) V=0.0.0-${GITHUB_SHA::7} ;; esac
+          sh xpkg/make.sh "$V" build/xreal-portal "$PWD/dist/xreal-portal.tar.gz"
+          cp build/xreal-portal dist/
+          (cd dist && sha256sum xreal-portal.tar.gz xreal-portal > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - uses: actions/upload-artifact@v4
         with:
           name: xreal-portal-arm64
-          path: |
-            build/xreal-portal
-            build/SHA256SUMS
+          path: dist/
+
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          fail_on_unmatched_files: true
+          body: |
+            WEB-портал очков XREAL One Pro: файлы, терминал, **настройки очков** (экран, линзы, 3DoF, DP, процессор, диктовка, AirMouse, сервисы) и **обновление пакетов** с GitHub прямо из браузера телефона или ПК (вкладки «Очки» и «Обновления»).
+            Ставится установщиком [xreal-installer](https://github.com/davnozdu/xreal-installer) (пакет `portal`).
+          files: |
+            dist/xreal-portal.tar.gz
+            dist/xreal-portal
+            dist/SHA256SUMS.txt

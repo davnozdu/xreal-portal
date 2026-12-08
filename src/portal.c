@@ -772,6 +772,68 @@ static void api_save(int fd, const char *rel, const char *pre, size_t prelen, lo
     if (n < 0) return;
 }
 
+/* ------------------------------------------------------------ настройки очков
+ * /api/conf?f=<имя> - чтение (GET) и запись (POST, тело = весь файл) конфигов очков
+ * по белому списку. Файловые ручки выше привязаны к корню /media_data, а настройки
+ * лежат в /usrdata, поэтому отдельная ручка: только эти файлы и ничего другого.
+ * Запись атомарная (tmp + fsync + rename + sync): очки выключаются выдёргиванием кабеля. */
+static const struct { const char *name, *path; } k_confs[] = {
+    {"launcher", "/usrdata/xreal_launcher.conf"},
+    {"glasses", "/usrdata/opt/var/glasses.conf"},
+    {"airmouse", "/usrdata/opt/var/airmouse.conf"},
+    {"dictation", "/usrdata/opt/var/dictation.conf"},
+    {"portal", "/usrdata/opt/var/portal.conf"},
+    {"files", "/usrdata/opt/var/files.conf"},
+    {"cpufreq", "/usrdata/opt/cpufreq.conf"},
+    {"youtube", "/usrdata/opt/var/youtube.conf"},
+    {"torsher", "/usrdata/opt/var/torsher.conf"},
+    {"nfs", "/usrdata/opt/var/nfs.conf"},
+    {"iptv", "/usrdata/opt/var/iptv.conf"},
+    {"plex", "/usrdata/opt/var/plex.conf"},
+    {"vocsc", "/usrdata/opt/var/vocsc"},
+};
+#define CONF_MAX (64 * 1024)
+
+static const char *conf_path(const char *name) {
+    for (size_t i = 0; i < sizeof k_confs / sizeof k_confs[0]; i++)
+        if (!strcmp(k_confs[i].name, name)) return k_confs[i].path;
+    return NULL;
+}
+
+static void api_conf(int fd, const char *name, int post, const char *pre, size_t prelen, long long clen) {
+    const char *path = conf_path(name);
+    if (!path) { send_status(fd, 404, "Not Found", NULL, "unknown conf", 12); return; }
+    if (!post) {
+        int f = open(path, O_RDONLY);
+        if (f < 0) { send_status(fd, 200, "OK", "text/plain; charset=utf-8", "", 0); return; }   /* ещё нет - пусто */
+        char *buf = malloc(CONF_MAX + 1);
+        if (!buf) { close(f); send_status(fd, 500, "Internal", NULL, "oom", 3); return; }
+        size_t got = 0;
+        for (;;) {
+            ssize_t n = read(f, buf + got, CONF_MAX - got);
+            if (n <= 0) break;
+            got += (size_t)n;
+            if (got >= CONF_MAX) break;
+        }
+        close(f);
+        send_status(fd, 200, "OK", "text/plain; charset=utf-8", buf, got);
+        free(buf);
+        return;
+    }
+    if (clen < 0 || clen > CONF_MAX) { send_status(fd, 413, "Too Large", NULL, "too large", 9); return; }
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof tmp, "%s.portal-new", path);
+    int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (f < 0) { send_status(fd, 403, "Forbidden", NULL, "open", 4); return; }
+    long long got = consume_body(fd, pre, prelen, clen, f);
+    int ok = got == clen && fsync(f) == 0;
+    close(f);
+    if (ok) ok = rename(tmp, path) == 0;
+    if (!ok) unlink(tmp);
+    sync();
+    send_json(fd, ok ? 200 : 500, ok ? "{\"ok\":1}" : "{\"ok\":0}");
+}
+
 static void api_put(int fd, const char *rel, const char *pre, size_t prelen, long long clen) {
     if (clen <= 0) { send_status(fd, 400, "Bad Request", NULL, "no length", 9); return; }
     char p[PATH_MAX];
@@ -1191,6 +1253,12 @@ static void handle(int fd, const char *peer) {
     }
     if (!strcmp(r.path, "/file")) {
         qparam(r.query, "p", p, sizeof p); if (!path_ok(p)) { send_status(fd, 400, "Bad Request", NULL, "path", 4); return; } serve_file(fd, p, r.range); return; }
+    if (!strcmp(r.path, "/api/conf")) {
+        char nm[32] = "";
+        qparam(r.query, "f", nm, sizeof nm);
+        api_conf(fd, nm, r.clen > 0 || !strcmp(r.method, "POST"), pre, prelen, r.clen);
+        return;
+    }
     if (!strcmp(r.path, "/api/put")) {
         qparam(r.query, "p", p, sizeof p);
         if (!path_ok(p)) { send_status(fd, 400, "Bad Request", NULL, "path", 4); return; }
