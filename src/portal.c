@@ -443,6 +443,16 @@ static int path_ok(const char *p) {
     return 1;
 }
 
+/* The root must be its own mounted file system before anything is written: /media_data
+ * unmounted is an empty folder on the 248 MB root file system of the glasses. */
+static int root_mounted(void) {
+    struct stat a, b;
+    char parent[PATH_MAX];
+    snprintf(parent, sizeof parent, "%s/..", g_root);
+    return stat(g_root, &a) == 0 && stat(parent, &b) == 0 && a.st_dev != b.st_dev;
+}
+static int refuse_unmounted(int fd);
+
 static void build_path(const char *rel, char *out, size_t cap) {
     snprintf(out, cap, "%s%s", g_root, rel);
 }
@@ -760,6 +770,7 @@ static void api_cat(int fd, const char *rel) {
 }
 
 static void api_save(int fd, const char *rel, const char *pre, size_t prelen, long long clen) {
+    if (refuse_unmounted(fd)) return;
     char p[PATH_MAX];
     build_path(rel, p, sizeof p);
     int f = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -836,6 +847,7 @@ static void api_conf(int fd, const char *name, int post, const char *pre, size_t
 
 static void api_put(int fd, const char *rel, const char *pre, size_t prelen, long long clen) {
     if (clen <= 0) { send_status(fd, 400, "Bad Request", NULL, "no length", 9); return; }
+    if (refuse_unmounted(fd)) return;
     char p[PATH_MAX];
     build_path(rel, p, sizeof p);
     int f = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -849,6 +861,7 @@ static void api_put(int fd, const char *rel, const char *pre, size_t prelen, lon
 }
 
 static void api_mkdir(int fd, const char *rel) {
+    if (refuse_unmounted(fd)) return;
     char p[PATH_MAX];
     build_path(rel, p, sizeof p);
     int rc = mkdir(p, 0755);
@@ -876,6 +889,7 @@ static int rm_rf(const char *p) {
 
 static void api_rm(int fd, const char *rel) {
     if (!strcmp(rel, "/")) { send_json(fd, 400, "{\"ok\":0}"); return; }
+    if (refuse_unmounted(fd)) return;
     char p[PATH_MAX];
     build_path(rel, p, sizeof p);
     int rc = rm_rf(p);
@@ -883,6 +897,7 @@ static void api_rm(int fd, const char *rel) {
 }
 
 static void api_mv(int fd, const char *rel, const char *to) {
+    if (refuse_unmounted(fd)) return;
     char p[PATH_MAX], q[PATH_MAX];
     build_path(rel, p, sizeof p);
     build_path(to, q, sizeof q);
@@ -890,6 +905,12 @@ static void api_mv(int fd, const char *rel, const char *to) {
     send_json(fd, rc == 0 ? 200 : 500, rc == 0 ? "{\"ok\":1}" : "{\"ok\":0}");
 }
 
+
+static int refuse_unmounted(int fd) {
+    if (root_mounted()) return 0;
+    send_json(fd, 507, "{\"ok\":0,\"error\":\"storage not mounted\"}");
+    return 1;
+}
 
 /* занят ли порт (для статуса: портал и telnet живут в одном файле состояния) */
 static int port_listening(int port) {
