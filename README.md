@@ -1,5 +1,7 @@
 # xreal-portal
 
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=github&logoColor=white)](https://github.com/sponsors/davnozdu)
+
 HTTP-портал для XREAL One Pro: файловый менеджер, терминал и отладочный telnet.
 В меню лаунчера — строка **WEB server**. Сервер поднимается при входе на страницу
 и гаснет при выходе; режимом «включить навсегда» он живёт как обычный сервис.
@@ -161,3 +163,13 @@ WebDAV из dufs — разве что конкретному файловому
 
 На хосте (тот же код): загрузка 50 МБ байт-в-байт, 300 параллельных запросов,
 `..` и `%2e%2e` отклоняются, `sleep 30` убит на 20-й секунде.
+
+## Поддержать проект
+
+Проект делается один, в свободное время и бесплатно. Если он сэкономил вам время —
+можно отблагодарить:
+
+- **GitHub Sponsors**: https://github.com/sponsors/davnozdu — разово или ежемесячно
+- **PayPal**: https://paypal.me/davnozdu
+
+[![Sponsor](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-EA4AAA?logo=github&logoColor=white)](https://github.com/sponsors/davnozdu)
