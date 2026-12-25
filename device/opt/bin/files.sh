@@ -301,17 +301,17 @@ status() {
         if [ -d "$SVC" ]; then who=boot; else who=$(owner_of "$PIDF"); fi
         echo "PORTAL  http://$ip:$PORT ${who:+($who)}"
     else
-        echo "PORTAL  не слушает :$PORT"
+        echo "PORTAL  not running (:$PORT)"
     fi
     if [ "$FM" = "1" ] && listening "$FMPORT"; then
-        echo "FILES   $ROOT  $(free_mb "$ROOT") МБ свободно"
+        echo "FILES   $ROOT  $(free_mb "$ROOT") MB free"
     else
-        echo "FILES   $ROOT  $(free_mb "$ROOT") МБ свободно (менеджер выключен)"
+        echo "FILES   $ROOT  $(free_mb "$ROOT") MB free (manager off)"
     fi
     if [ "$TELNET" = "1" ] && listening "$TPORT"; then
         echo "SHELL   telnet $ip $TPORT (root)"
     else
-        echo "SHELL   telnet выключен"
+        echo "SHELL   telnet off"
     fi
 }
 
