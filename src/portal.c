@@ -801,6 +801,7 @@ static const struct { const char *name, *path; } k_confs[] = {
     {"nfs", "/usrdata/opt/var/nfs.conf"},
     {"iptv", "/usrdata/opt/var/iptv.conf"},
     {"plex", "/usrdata/opt/var/plex.conf"},
+    {"ilook", "/media_data/ilook.txt"},          /* на общей памяти: файл правят и с компьютера */
     {"vocsc", "/usrdata/opt/var/vocsc"},
 };
 #define CONF_MAX (64 * 1024)
@@ -832,6 +833,12 @@ static void api_conf(int fd, const char *name, int post, const char *pre, size_t
         return;
     }
     if (clen < 0 || clen > CONF_MAX) { send_status(fd, 413, "Too Large", NULL, "too large", 9); return; }
+    struct stat media, root;
+    if (!strncmp(path, "/media_data/", 12) &&
+        (stat("/media_data", &media) != 0 || stat("/", &root) != 0 || media.st_dev == root.st_dev)) {
+        send_json(fd, 507, "{\"ok\":0,\"error\":\"storage not mounted\"}");
+        return;
+    }
     char tmp[PATH_MAX];
     snprintf(tmp, sizeof tmp, "%s.portal-new", path);
     int f = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);

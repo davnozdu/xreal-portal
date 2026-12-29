@@ -556,6 +556,9 @@ const CONF = [
   {k:"FM", t:"select", d:1, o:B, l:"Файловый менеджер dufs"}]},
  {f:"nfs", title:"Сетевой диск для Files (NFS/SMB)", raw:true},
  {f:"iptv", title:"IPTV", raw:true},
+ {f:"ilook", title:"iLook", keys:[
+  {k:"PORTAL", t:"text", d:"", l:"Ссылка на портал", h:"portal::[key:…]http://…/api/v1/"},
+  {k:"QUALITY", t:"select", d:1080, l:"Наибольшее качество", h:"действует сразу, перезагрузка не нужна", o:[[1080,"1080p"],[720,"720p"],[480,"480p"]]}]},
 ];
 const cfText = {};
 
@@ -600,7 +603,9 @@ function cfField(sec, f) {
 async function cfLoad() {
   const box = $("#cfbox"); box.innerHTML = ""; $("#cf-msg").textContent = "";
   for (const sec of CONF) {
-    try { const t = await api("/api/conf?f=" + sec.f); cfText[sec.f] = typeof t === "string" ? t : ""; }
+    try { const t = await api("/api/conf?f=" + sec.f); cfText[sec.f] = typeof t === "string" ? t : "";
+      /* в файле может быть одна ссылка, без PORTAL= */
+      if (sec.f === "ilook") cfText.ilook = cfText.ilook.replace(/^\ufeff/, "").replace(/^[ \t]*(portal::\s*)?\[\s*key/im, "PORTAL=$&"); }
     catch (e) { if (e.message === "401") return; cfText[sec.f] = ""; }
     const card = document.createElement("div"); card.className = "card"; card.style.marginBottom = "10px";
     const h = document.createElement("h3"); h.textContent = sec.title; card.appendChild(h);
