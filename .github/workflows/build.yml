@@ -45,6 +45,7 @@ jobs:
           curl -fsS -o /dev/null http://127.0.0.1:18080/
           test "$(curl -s -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18080/api/conf?f=glasses')" = 401
           test "$(curl -s -u xreal:test -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18080/api/conf?f=glasses')" = 200
+          test "$(curl -s -u xreal:test -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18080/api/conf?f=ilook')" = 200
           test "$(curl -s -u xreal:test -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18080/api/conf?f=../../etc/passwd')" = 404
           kill $P
 
@@ -68,6 +69,8 @@ jobs:
           body: |
             WEB-портал очков XREAL One Pro: файлы, терминал, **настройки очков** (экран, линзы, 3DoF, DP, процессор, диктовка, AirMouse, сервисы) и **обновление пакетов** с GitHub прямо из браузера телефона или ПК (вкладки «Очки» и «Обновления»).
             Ставится установщиком [xreal-installer](https://github.com/davnozdu/xreal-installer) (пакет `portal`).
+
+            **Новое в 0.2.3:** во вкладке «Очки» есть раздел [iLook](https://github.com/davnozdu/xreal-ilook): ссылка на портал и наибольшее качество. Настройки хранятся в `/media_data/ilook.txt`, перезагрузка не нужна.
           files: |
             dist/xreal-portal.tar.gz
             dist/xreal-portal
